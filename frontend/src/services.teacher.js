@@ -2,6 +2,10 @@ import { api } from "./api";
 import { getToken, getUser, saveSession } from "./auth";
 import { isoWeek, weekEnd } from "./pages/student/parts/weeks";
 import { getMe, updateMe } from "./services";
+import {
+  ensureMockJournalEntry,
+  listMockJournalEntries,
+} from "./mock/journalStore";
 
 export const REAL = {
   me: true,
@@ -613,9 +617,11 @@ export async function listStudentJournals(studentId) {
       ["ACCEPTED", "ASSIGNED"].includes(item.status),
   );
   if (!supervision) throw forbiddenStudent();
-  const items = [...(store.journalsByStudent[studentId] || [])]
-    .sort((left, right) => right.week.localeCompare(left.week))
-    .map((item) => ({ ...item }));
+  const localItems = [...(store.journalsByStudent[studentId] || [])];
+  localItems.forEach((item) => ensureMockJournalEntry(item));
+  const items = listMockJournalEntries(studentId).length
+    ? listMockJournalEntries(studentId)
+    : localItems.map((item) => ({ ...item }));
   return wait({ items, nextCursor: null });
 }
 

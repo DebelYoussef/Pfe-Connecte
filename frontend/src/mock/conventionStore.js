@@ -442,7 +442,8 @@ function initialValues(snapshot, context, complete) {
       } else if (field.type === "phone") {
         values[field.key] = "+216 20 123 456";
       } else if (field.type === "date") {
-        values[field.key] = "2026-02-15";
+        values[field.key] =
+          field.key === "internshipEndDate" ? "2026-06-07" : "2026-02-15";
       } else if (field.type === "number") {
         values[field.key] = /Year$/.test(field.key) ? "2022" : "16";
       } else if (field.key === "studentNationality") {

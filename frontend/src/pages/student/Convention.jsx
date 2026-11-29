@@ -2,12 +2,13 @@ import {
   CheckCircle2,
   Download,
   Lock,
-  Printer,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import ConventionDocument from "../../components/convention/ConventionDocument";
 import CompletionMeters from "../../components/convention/CompletionMeters";
 import ConventionForm from "../../components/convention/ConventionForm";
+import NextStepCard from "../../components/convention/NextStepCard";
 import ConventionTimeline from "../../components/convention/ConventionTimeline";
 import ConventionTracker from "../../components/convention/ConventionTracker";
 import VerificationCard from "../../components/convention/VerificationCard";
@@ -25,7 +26,9 @@ import {
   computeCompletion,
   validateField,
 } from "../../lib/conventionDocument";
+import { nextStep } from "../../lib/conventionNextStep";
 import {
+  REAL,
   getConventionPdfUrl,
   getMyConvention,
   requestStudentConventionModification,
@@ -82,6 +85,7 @@ function getActiveSignatureEvents(convention) {
 }
 
 export default function Convention() {
+  const navigate = useNavigate();
   const [convention, setConvention] = useState(null);
   const [draftValues, setDraftValues] = useState({});
   const [loading, setLoading] = useState(true);
@@ -200,18 +204,14 @@ export default function Convention() {
     if (fieldErrors && Object.values(fieldErrors).some(Boolean)) {
       return "Corrigez les champs signalés.";
     }
-    if (studentMissing.length) {
-      return `Il manque : ${studentMissing.slice(0, 3).join(", ")}${studentMissing.length > 3 ? "…" : ""}`;
-    }
+    if (studentMissing.length)
+      return `Il manque ${studentMissing.length} champs obligatoires.`;
     if (companyMissing.length) return "L’entreprise doit compléter sa partie.";
     if (convention.state === "APPROVED") {
       return "La convention est déjà approuvée.";
     }
     if (!studentTurn) {
-      const waitingFor = getWaitingFor(convention);
-      return waitingFor === "vous"
-        ? "La convention n’est pas encore prête à être signée."
-        : `En attente de ${waitingFor || "l’étape suivante"}.`;
+      return "Ce n’est pas votre tour.";
     }
     if (signing) return "Signature en cours.";
     return "";
@@ -225,6 +225,20 @@ export default function Convention() {
     studentTurn,
     signing,
   ]);
+  const studentNextStep = useMemo(
+    () =>
+      nextStep(
+        {
+          ...convention,
+          values: draftValues,
+          unsavedChanges: dirty,
+          canSign,
+          signBlockedReason: turnMessage,
+        },
+        "ETU",
+      ),
+    [convention, draftValues, dirty, canSign, turnMessage],
+  );
   const invalidChangedFields = useMemo(
     () =>
       dirtyFields.filter(
@@ -438,16 +452,47 @@ export default function Convention() {
   }
 
   async function download() {
+    if (REAL.pdf) {
+      setError(null);
+      try {
+        const result = await getConventionPdfUrl(convention.conventionId);
+        window.open(result.url, "_blank", "noopener,noreferrer");
+      } catch (downloadError) {
+        setError({
+          title: "Impossible de préparer le téléchargement",
+          message: downloadError?.message || "Veuillez réessayer.",
+          action: "download",
+        });
+      }
+      return;
+    }
     setError(null);
-    try {
-      const result = await getConventionPdfUrl(convention.conventionId);
-      window.open(result.url, "_blank", "noopener,noreferrer");
-    } catch (downloadError) {
-      setError({
-        title: "Impossible de préparer le téléchargement",
-        message: downloadError?.message || "Veuillez réessayer.",
-        action: "download",
-      });
+    showToast(
+      "Dans la fenêtre d’impression, choisissez « Enregistrer au format PDF ».",
+    );
+    const previousTitle = document.title;
+    window.setTimeout(() => {
+      document.title = `Convention-${convention.shortRef || convention.conventionId}`;
+      window.print();
+      document.title = previousTitle;
+    }, 120);
+  }
+
+  function handleNextStep(next) {
+    if (next.action === "complete") {
+      const field = next.fieldKey
+        ? document.getElementById(`convention-field-${next.fieldKey}`)
+        : document.querySelector(
+            ".convention-student-info .convention-field input, .convention-student-info .convention-field textarea",
+          );
+      field?.scrollIntoView({ behavior: "smooth", block: "center" });
+      field?.focus({ preventScroll: true });
+    } else if (next.action === "sign") {
+      setSignDialogOpen(true);
+    } else if (next.action === "supervisor") {
+      navigate("/student/encadrant");
+    } else if (next.action === "save") {
+      void saveInformation();
     }
   }
 
@@ -519,6 +564,7 @@ export default function Convention() {
       />
       <ConventionTracker doneSteps={trackerDone} waitingFor={waitingFor} />
 
+      <NextStepCard next={studentNextStep} onAction={handleNextStep} />
       <CompletionMeters
         studentProgress={studentProgress}
         companyProgress={companyProgress}
@@ -628,6 +674,9 @@ export default function Convention() {
                 </button>
               </span>
             </Tooltip>
+            {!canSign && (
+              <small className="convention-action-reason">{turnMessage}</small>
+            )}
             <button
               className="secondary-button"
               type="button"
@@ -635,14 +684,6 @@ export default function Convention() {
             >
               <Download aria-hidden="true" size={15} />
               Télécharger le PDF
-            </button>
-            <button
-              className="secondary-button"
-              type="button"
-              onClick={() => window.print()}
-            >
-              <Printer aria-hidden="true" size={15} />
-              Imprimer
             </button>
           </div>
 

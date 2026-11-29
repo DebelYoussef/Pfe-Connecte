@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { ArrowLeft, CheckCircle2, Download, Lock, Printer } from "lucide-react";
+import { ArrowLeft, CheckCircle2, Download, Lock } from "lucide-react";
 import ErrorBanner from "../../components/ErrorBanner";
 import CompletionMeters from "../convention/CompletionMeters";
 import ConventionDocument from "../convention/ConventionDocument";
 import ConventionForm from "../convention/ConventionForm";
+import NextStepCard from "../convention/NextStepCard";
 import ConventionTimeline from "../convention/ConventionTimeline";
 import ConventionTracker from "../convention/ConventionTracker";
 import ModificationDialog from "../convention/ModificationDialog";
@@ -21,7 +22,9 @@ import {
   computePartyProgress,
   validateField,
 } from "../../lib/conventionDocument";
+import { nextStep } from "../../lib/conventionNextStep";
 import {
+  REAL,
   getConvention,
   getConventionPdfUrl,
   rejectConvention,
@@ -298,6 +301,54 @@ export default function CompanyConvention() {
       !busy &&
       !periodError,
   );
+  const signDisabledReason = useMemo(() => {
+      if (canSign) return "";
+      if (dirty) return "Enregistrez vos modifications.";
+      if (saving || busy) return "Une action est en cours.";
+      if (companyMissing.length) {
+        return `Il manque ${companyMissing.length} champs obligatoires.`;
+      }
+      if (periodError) return periodError;
+      if (convention?.state === "SUBMITTED") {
+        return "L’étudiant doit d’abord signer.";
+      }
+      if (convention?.state === "SIGNED_COMPANY") {
+        return "En attente de l’approbation du responsable.";
+      }
+      if (studentMissing.length) {
+        return "L’étudiant doit compléter ses informations.";
+      }
+      return "Ce n’est pas votre tour.";
+  }, [
+      busy,
+      canSign,
+      companyMissing.length,
+      convention?.state,
+      dirty,
+      periodError,
+      saving,
+      studentMissing.length,
+  ]);
+  const companyNextStep = useMemo(
+      () =>
+        nextStep(
+          {
+            ...convention,
+            values: draftValues,
+            unsavedChanges: dirty,
+            canSign,
+            signBlockedReason: signDisabledReason,
+          },
+          "ENT",
+        ),
+      [
+        convention,
+        draftValues,
+        dirty,
+        canSign,
+        signDisabledReason,
+      ],
+  );
   const signTooltip = useMemo(() => {
     if (dirty) return "Enregistrez vos modifications.";
     if (saving || busy) return "Une action est en cours.";
@@ -534,13 +585,42 @@ export default function CompanyConvention() {
   }
 
   async function downloadPdf() {
+    if (REAL.pdf) {
+      setError(null);
+      try {
+        const result = await getConventionPdfUrl(conventionId);
+        window.open(result.url, "_blank", "noopener,noreferrer");
+      } catch (downloadError) {
+        setError(downloadError);
+        setErrorAction("download");
+      }
+      return;
+    }
     setError(null);
-    try {
-      const result = await getConventionPdfUrl(conventionId);
-      window.open(result.url, "_blank", "noopener,noreferrer");
-    } catch (downloadError) {
-      setError(downloadError);
-      setErrorAction("download");
+    setToast(
+      "Dans la fenêtre d’impression, choisissez « Enregistrer au format PDF ».",
+    );
+    const previousTitle = document.title;
+    window.setTimeout(() => {
+      document.title = `Convention-${convention.shortRef || convention.conventionId}`;
+      window.print();
+      document.title = previousTitle;
+    }, 120);
+  }
+
+  function handleNextStep(next) {
+    if (next.action === "complete") {
+      const field = next.fieldKey
+        ? document.getElementById(`convention-field-${next.fieldKey}`)
+        : document.querySelector(
+            ".company-convention-detail-page .convention-field input, .company-convention-detail-page .convention-field textarea",
+          );
+      field?.scrollIntoView({ behavior: "smooth", block: "center" });
+      field?.focus({ preventScroll: true });
+    } else if (next.action === "sign") {
+      setDialog("sign");
+    } else if (next.action === "save") {
+      void saveInformation();
     }
   }
 
@@ -647,6 +727,7 @@ export default function CompanyConvention() {
         doneSteps={trackerDone}
         waitingFor={waitFor}
       />
+      <NextStepCard next={companyNextStep} onAction={handleNextStep} />
       <CompletionMeters
         studentProgress={studentProgress}
         companyProgress={companyProgress}
@@ -717,6 +798,11 @@ export default function CompanyConvention() {
                 </button>
               </span>
             </Tooltip>
+            {!canSign && (
+              <small className="convention-action-reason">
+                {signDisabledReason}
+              </small>
+            )}
             <Tooltip
               content={
                 canReject
@@ -763,14 +849,6 @@ export default function CompanyConvention() {
                 </button>
               </span>
             </Tooltip>
-            <button
-              className="secondary-button"
-              type="button"
-              onClick={() => window.print()}
-            >
-              <Printer aria-hidden="true" size={15} />
-              Imprimer
-            </button>
           </div>
 
           <div className="info-card convention-history">

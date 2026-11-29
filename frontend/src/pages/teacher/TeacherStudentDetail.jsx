@@ -11,6 +11,7 @@ import ReportVersionCard from "../../components/reports/ReportVersionCard";
 import Skeleton from "../../components/ui/Skeleton";
 import Toast from "../../components/ui/Toast";
 import Tooltip from "../../components/ui/Tooltip";
+import StatusBadge from "../../components/ui/StatusBadge";
 import {
   getReportPdfUrl,
   listMySupervisions,
@@ -33,10 +34,13 @@ function formatDate(value) {
 }
 
 function journalStatus(entry) {
-  if (entry.validated) return "Validée";
+  if (entry.state === "CHANGES_REQUESTED") return { code: "CHANGES_REQUESTED", label: "Modification demandée" };
+  if (entry.validated) return { code: "VALIDATED", label: "Validée" };
   const due = weekEnd(entry.week);
   due.setDate(due.getDate() + 7);
-  return new Date(entry.submittedAt) > due ? "En retard" : "Soumise";
+  return new Date(entry.submittedAt) > due
+    ? { code: "PENDING", label: "En retard" }
+    : { code: "SUBMITTED", label: "Soumise" };
 }
 
 function ReviewActions({ report, latest, onApprove, onRequestChanges }) {
@@ -303,11 +307,7 @@ export default function TeacherStudentDetail() {
                             <h2>Semaine {weekNumber(entry.week)}</h2>
                             <p>{formatWeekRange(entry.week)}</p>
                           </div>
-                          <span
-                            className={`teacher-journal-status ${state.toLowerCase().replaceAll(" ", "-")}`}
-                          >
-                            {state}
-                          </span>
+                          <StatusBadge status={state.code} label={state.label} />
                         </header>
                         <p className="teacher-journal-content">
                           {entry.content}

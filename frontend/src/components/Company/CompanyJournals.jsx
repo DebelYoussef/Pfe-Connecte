@@ -170,6 +170,11 @@ export default function CompanyJournals() {
                                 {intern.toValidateCount} à valider
                               </span>
                             )}
+                            {intern.waitingCount > 0 && (
+                              <span className="company-count-pill company-count-pill-amber">
+                                En attente de l’étudiant · {intern.waitingCount}
+                              </span>
+                            )}
                           </div>
                           <p className="company-intern-offer">{intern.offerTitle}</p>
                           <p className="company-intern-meta">

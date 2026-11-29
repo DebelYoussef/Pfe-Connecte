@@ -1,8 +1,10 @@
+import { CheckCircle2 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { getUser } from "../../auth";
 import { buildDocument } from "../../lib/conventionDocument";
 import { verifyIntegrity } from "../../mock/conventionStore";
 import Tooltip from "../ui/Tooltip";
+import "./convention.css";
 
 const PARTY_LABELS = {
   STUDENT: "Étudiant",
@@ -85,6 +87,9 @@ export default function ConventionDocument({
         <h3>{document.title}</h3>
         <span>{convention?.shortRef || "—"}</span>
       </div>
+      {convention?.state !== "APPROVED" && (
+        <p className="paper-document-print-status">Document non signé</p>
+      )}
 
       <div className="paper-document-sections">
         {document.sections.map((section) => (
@@ -244,6 +249,9 @@ export default function ConventionDocument({
 
       {hasIntegrityHash && (
         <p className={`integrity-line ${integrity}`} role="status">
+          {integrity === "verified" && (
+            <CheckCircle2 aria-hidden="true" size={15} />
+          )}
           {integrity === "verified"
             ? "Intégrité vérifiée"
             : integrity === "modified"

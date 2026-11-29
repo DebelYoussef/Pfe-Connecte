@@ -39,7 +39,7 @@ export default function ConfirmDialog({
   return (
     <div className="confirm-backdrop" onMouseDown={(event) => event.target === event.currentTarget && cancelDialog()}>
       <section className="confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="confirm-title" tabIndex="-1" ref={ref}>
-        <h2 id="confirm-title">{title}</h2>
+        <h3 id="confirm-title">{title}</h3>
         <p>{body}</p>
         {children}
         {acknowledgementLabel && (

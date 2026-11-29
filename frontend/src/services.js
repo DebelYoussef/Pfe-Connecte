@@ -2,6 +2,11 @@
 import { getToken, getUser, saveSession } from "./auth";
 import { api } from "./api";
 import {
+  REAL as ADMIN_REAL,
+  listAdminNotifications,
+  markAdminNotificationRead,
+} from "./services.admin";
+import {
   createConventionFromApplication,
   getConventions as listMockConventions,
   requestModification,
@@ -10,6 +15,13 @@ import {
   toConventionView,
 } from "./mock/conventionStore";
 import { sha256Hex as sha256TextHex } from "./lib/conventionDocument";
+import {
+  canonicalStudentId,
+  listMockJournalEntries,
+  listMockJournalNotifications,
+  markMockJournalNotificationRead,
+  putMockJournalEntry,
+} from "./mock/journalStore";
 
 // REAL/MOCK SWITCH. true = real API (src/api.js), false = the previous mock, per group.
 // Flip one group back to false if something breaks. Edit it here: the mock state below is built
@@ -19,7 +31,9 @@ const REAL = {
   offers: true, // listOffers, getOffer
   applications: true, // applyToOffer, listMyApplications, actOnApplication (withdraw, decline)
   recommendations: true, // listMyRecommendations
+  pdf: false, // NEEDS BACKEND (official PDF with signatures and QR)
 };
+export { REAL };
 // "confirm" stays MOCKED: the conventions backend does not exist yet (the applications Lambda
 // answers 400 "confirm is handled by the conventions service"). Set to true once it exists.
 const REAL_CONFIRM = false;
@@ -444,28 +458,15 @@ let mockReports = current().report
     ]
   : [];
 export async function listMyJournals() {
-  return wait({ items: mockJournals, nextCursor: null });
+  const user = getUser() || {};
+  const studentId = canonicalStudentId(user.userId, user.email);
+  return wait({ items: listMockJournalEntries(studentId), nextCursor: null });
 }
 export async function putJournalEntry(week, content) {
-  const existing = mockJournals.find((item) => item.week === week);
-  if (existing?.validated)
-    throw {
-      status: 409,
-      code: "CONFLICT",
-      message: "Cette entrée est déjà validée",
-      details: {},
-    };
-  const item = {
-    studentId: "stu-1",
-    week,
-    content,
-    submittedAt: new Date().toISOString(),
-    validated: false,
-    validatedAt: null,
-    comment: null,
-  };
-  mockJournals = [...mockJournals.filter((entry) => entry.week !== week), item];
-  return wait(item);
+  const user = getUser() || {};
+  const studentId = canonicalStudentId(user.userId, user.email);
+  const studentName = [user.firstName, user.lastName].filter(Boolean).join(" ") || user.email || "Étudiant";
+  return wait(putMockJournalEntry(studentId, week, content, studentName));
 }
 // NOT IN API YET: internship dates. The mock starts five weeks before the current week.
 export async function getInternshipPeriod() {
@@ -577,10 +578,30 @@ const allMockNotifications = [
 let mockNotifications = REAL.applications
   ? allMockNotifications.filter((item) => item.type === "REMINDER")
   : allMockNotifications;
-export async function listNotifications() {
-  return wait({ items: mockNotifications, nextCursor: null });
+export async function listNotifications({ limit = 20, cursor } = {}) {
+  if (getUser()?.role === "ADM" && ADMIN_REAL.notifications) {
+    return listAdminNotifications({ limit, cursor });
+  }
+  const user = getUser() || {};
+  const studentId = canonicalStudentId(user.userId, user.email);
+  const shared = listMockJournalNotifications("STUDENT", studentId);
+  const combined = [...shared, ...mockNotifications.filter((item) =>
+    !shared.some((sharedItem) => sharedItem.id === item.id),
+  )].sort((left, right) => String(right.createdAt).localeCompare(String(left.createdAt)));
+  const start = cursor ? Number(cursor) : 0;
+  const items = combined.slice(start, start + limit);
+  const next = start + limit;
+  return wait({
+    items,
+    nextCursor: next < combined.length ? String(next) : null,
+  });
 }
 export async function markNotificationRead(id) {
+  if (getUser()?.role === "ADM" && ADMIN_REAL.notifications) {
+    return markAdminNotificationRead(id);
+  }
+  const shared = markMockJournalNotificationRead(id);
+  if (shared) return wait(shared);
   mockNotifications = mockNotifications.map((item) =>
     item.id === id ? { ...item, read: true } : item,
   );
@@ -625,6 +646,9 @@ async function mockUpdateMe(partial) {
   return mockGetMe();
 }
 export async function createCvUploadUrl() {
+  if (REAL.me) {
+    return api("/v1/me/cv-upload-url", { method: "POST" });
+  }
   return wait({
     url: "/mock-cv-upload",
     fields: {},
@@ -634,6 +658,13 @@ export async function createCvUploadUrl() {
 }
 // NOT IN API YET: download link for the student's own CV.
 export async function getCvDownloadUrl() {
+  if (REAL.me) {
+    // NEEDS BACKEND: the contract has no endpoint to download or expose the student's stored CV.
+    return wait({
+      url: "#cv",
+      expiresIn: 300,
+    });
+  }
   return wait({
     url: mockCvBlob ? URL.createObjectURL(mockCvBlob) : "#cv",
     expiresIn: 300,
@@ -641,6 +672,14 @@ export async function getCvDownloadUrl() {
 }
 // NOT IN API YET: removing the CV.
 export async function deleteMyCv() {
+  if (REAL.me) {
+    throw {
+      status: 501,
+      code: "NOT_IMPLEMENTED",
+      message: "La suppression du CV n’est pas disponible dans l’API.",
+      details: {},
+    };
+  }
   mockCvBlob = null;
   patchProfileExtras({ cvFileName: null, cvSize: null, cvUploadedAt: null });
   return getMe();

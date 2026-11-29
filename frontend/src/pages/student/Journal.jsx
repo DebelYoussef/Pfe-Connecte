@@ -1,5 +1,6 @@
 import { AlertTriangle, BookOpen, Check, CheckCircle2, Clock3, History, PenLine } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Link, useSearchParams } from "react-router-dom";
 import LockedPage from "../../components/LockedPage";
 import EmptyState from "../../components/ui/EmptyState";
 import PageHeader from "../../components/ui/PageHeader";
@@ -38,10 +39,12 @@ const STATES = {
   draft: { label: "Brouillon", tone: tone.primary },
   submitted: { label: "Soumise", tone: tone.primary },
   validated: { label: "Validée", tone: tone.success },
+  changes_requested: { label: "Modification demandée", tone: tone.amber },
   late: { label: "En retard", tone: tone.amber },
 };
 
 function weekState(week, entry, draft, currentWeek) {
+  if (entry?.state === "CHANGES_REQUESTED") return "changes_requested";
   if (entry?.validated) return "validated";
   if (draft && draft !== (entry?.content || "")) return "draft";
   if (entry) return "submitted";
@@ -63,6 +66,7 @@ const lockedPreview = (
 
 export default function Journal() {
   const { status, loading: statusLoading } = useInternshipStatus();
+  const [searchParams] = useSearchParams();
   const [data, setData] = useState({ loading: true, error: null, entries: [], convention: null, period: null });
   const [retrying, setRetrying] = useState(false);
   const [selected, setSelected] = useState(null);
@@ -109,9 +113,12 @@ export default function Journal() {
     setDrafts(Object.fromEntries(weeks.map((week) => [week, readDraft(week)]).filter(([, text]) => text)));
   }, [weeks]);
 
-  // Open on the current week.
+  // Open the requested week from the notification, otherwise the current week.
   useEffect(() => {
-    if (!data.loading && !selected) openWeek(weeks[0]);
+    if (!data.loading && !selected) {
+      const requestedWeek = searchParams.get("week");
+      openWeek(requestedWeek && weeks.includes(requestedWeek) ? requestedWeek : weeks[0]);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [data.loading, weeks]);
 
@@ -162,6 +169,7 @@ export default function Journal() {
 
   async function save() {
     if (!content.trim() || saving || validated) return;
+    const wasChangeRequest = entry?.state === "CHANGES_REQUESTED";
     setSaving(true);
     setSaveError("");
     try {
@@ -179,7 +187,7 @@ export default function Journal() {
       });
       setSavedAt(new Date());
       setDraftSavedAt(null);
-      setToast("Entrée enregistrée");
+      setToast(wasChangeRequest ? "Entrée renvoyée à l’entreprise" : "Entrée enregistrée");
     } catch (error) {
       setSaveError(
         error?.status === 409
@@ -220,6 +228,9 @@ export default function Journal() {
   const studentName = [user.firstName, user.lastName].filter(Boolean).join(" ") || user.email || "";
   const companyName = data.convention?.companyName || "";
   const validatedCount = data.entries.filter((item) => item.validated && weeks.includes(item.week)).length;
+  const changeRequests = data.entries.filter((item) =>
+    item.state === "CHANGES_REQUESTED" && weeks.includes(item.week),
+  );
   const history = [...data.entries].sort((a, b) => (a.week < b.week ? 1 : -1));
   const pastWeeks = weeks.filter((week) => week < currentWeek);
   const lastTwo = pastWeeks.slice(0, 2);
@@ -328,6 +339,19 @@ export default function Journal() {
                   Aucune entrée depuis 2 semaines. Pensez à remplir votre journal.
                 </div>
               )}
+              {changeRequests.length > 0 && (
+                <div className="journal-change-alert flex items-center justify-between gap-3" role="alert">
+                  <span>
+                    {changeRequests.length} entrée{changeRequests.length > 1 ? "s" : ""} à modifier
+                  </span>
+                  <Link
+                    to={`/student/journal?week=${encodeURIComponent(changeRequests[0].week)}`}
+                    className="interactive font-semibold hover:underline"
+                  >
+                    Voir la première
+                  </Link>
+                </div>
+              )}
 
               <div role="tablist" aria-label="Journal" className="mb-5 flex gap-1 border-b border-[var(--border)]">
                 {[
@@ -397,6 +421,13 @@ export default function Journal() {
                               )}
                             </span>
                             <StateBadge state={state} />
+                            {state === "changes_requested" && (
+                              <span
+                                className="h-2 w-2 shrink-0 rounded-full bg-[var(--warning)]"
+                                title="Modification demandée"
+                                aria-label="Modification demandée"
+                              />
+                            )}
                           </button>
                         </li>
                       );
@@ -421,6 +452,19 @@ export default function Journal() {
                             {entry.validatedAt && <span className="font-normal">le {formatDate(entry.validatedAt)}</span>}
                           </span>
                           {entry.comment && <blockquote className={quote}>{entry.comment}</blockquote>}
+                        </div>
+                      )}
+                      {entry?.state === "CHANGES_REQUESTED" && entry.changeRequest && (
+                        <div className={`journal-change-banner mb-4 flex flex-col gap-2 rounded-[4px] border px-4 py-3 ${tone.amber}`} role="alert">
+                          <span className="text-[13px] font-semibold">
+                            L’entreprise demande une modification
+                            {entry.changeRequest.requestedAt && (
+                              <span className="font-normal">
+                                {" "}· demandée le {formatDate(entry.changeRequest.requestedAt)}
+                              </span>
+                            )}
+                          </span>
+                          <blockquote className={quote}>« {entry.changeRequest.comment} »</blockquote>
                         </div>
                       )}
 

@@ -52,7 +52,7 @@ const notificationRouteMap = {
   APPLICATION: "/student/candidatures",
   CONVENTION: "/student/convention",
   SUPERVISION: "/student/encadrant",
-  JOURNAL: "/student/journal",
+  JOURNAL: "/student/journal?week={refId}",
   REPORT: "/student/rapport",
   PROFILE: "/student/profil",
 };

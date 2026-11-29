@@ -17,12 +17,13 @@ import {
   getCompanyConventionsToSignCount,
   getCompanyReportsToReviewCount,
   listMyConventions,
+  listMyInterns,
   listCompanyNotifications,
   markCompanyNotificationRead,
 } from "../../services.company";
 import { countCompanyConventionActions } from "../../lib/conventionDocument";
 
-const navigation = (conventionsToProcess) => [
+const navigation = (conventionsToProcess, journalCount) => [
   { to: "/company", label: "Accueil", icon: LayoutDashboard, end: true },
   { to: "/company/offres", label: "Mes offres", icon: BriefcaseBusiness },
   {
@@ -37,7 +38,7 @@ const navigation = (conventionsToProcess) => [
     icon: FileSignature,
     badge: conventionsToProcess,
   },
-  { to: "/company/journaux", label: "Journaux", icon: BookOpen },
+  { to: "/company/journaux", label: "Journaux", icon: BookOpen, badge: journalCount },
   {
     to: "/company/rapports",
     label: "Rapports",
@@ -70,6 +71,7 @@ export default function CompanyLayout() {
   const [conventionsToProcess, setConventionsToProcess] = useState(
     getCompanyConventionsToSignCount,
   );
+  const [journalCount, setJournalCount] = useState(0);
   const [conventionsError, setConventionsError] = useState(null);
 
   const refreshConventions = useCallback(() => {
@@ -81,15 +83,24 @@ export default function CompanyLayout() {
         setConventionsError(null);
       })
       .catch(setConventionsError);
+    listMyInterns({ limit: 100 })
+      .then(({ items }) =>
+        setJournalCount(
+          items.reduce((total, intern) => total + (intern.toValidateCount || 0), 0),
+        ),
+      )
+      .catch(() => setJournalCount(0));
   }, []);
 
   useEffect(() => {
     const refresh = () => refreshConventions();
     refresh();
     window.addEventListener(COMPANY_DATA_CHANGED_EVENT, refresh);
+    window.addEventListener("pfe:mock-journals-changed", refresh);
     window.addEventListener("storage", refresh);
     return () => {
       window.removeEventListener(COMPANY_DATA_CHANGED_EVENT, refresh);
+      window.removeEventListener("pfe:mock-journals-changed", refresh);
       window.removeEventListener("storage", refresh);
     };
   }, [refreshConventions]);
@@ -105,7 +116,7 @@ export default function CompanyLayout() {
       )}
       <AppShell
         roleLabel="Entreprise"
-        navItems={navigation(conventionsToProcess)}
+        navItems={navigation(conventionsToProcess, journalCount)}
         profilePath="/company/profil"
         notificationRouteMap={notificationRouteMap}
         notificationService={notificationService}

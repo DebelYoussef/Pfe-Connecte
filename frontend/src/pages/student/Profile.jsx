@@ -50,7 +50,12 @@ const DEPARTMENTS = [
   { value: "TELECOM", label: "Télécommunications" },
 ];
 // Same values the sign-up form sends.
-const SPECIALTIES = ["Génie logiciel", "Réseaux", "Data science", "Systèmes embarqués"];
+const SPECIALTIES = [
+  { value: "genie-logiciel", label: "Génie logiciel" },
+  { value: "reseaux", label: "Réseaux" },
+  { value: "data-science", label: "Data science" },
+  { value: "systemes-embarques", label: "Systèmes embarqués" },
+];
 const GOUVERNORATS = ["Tunis", "Sousse", "Sfax", "Monastir", "Nabeul", "Gabès", "Gafsa", "Bizerte"];
 const SKILL_SUGGESTIONS = ["python", "java", "aws", "docker", "react", "sql", "spring", "linux", "kubernetes", "django", "typescript", "git", "mongodb", "node", "angular"];
 const LINKS = [
@@ -66,6 +71,10 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const normalizeDepartment = (value) =>
   DEPARTMENTS.find((item) => item.value === value || item.label === value)?.value || "";
 const departmentLabel = (value) => DEPARTMENTS.find((item) => item.value === value)?.label || value || "";
+const normalizeSpecialty = (value) =>
+  SPECIALTIES.find((item) => item.value === value || item.label === value)?.value || value || "";
+const specialtyLabel = (value) =>
+  SPECIALTIES.find((item) => item.value === value || item.label === value)?.label || value || "";
 
 function linkError(link, value) {
   if (!value.trim()) return "";
@@ -89,7 +98,7 @@ const formsFrom = (me) => ({
   },
   path: {
     department: normalizeDepartment(me.department),
-    specialty: me.specialty || "",
+    specialty: normalizeSpecialty(me.specialty),
     gouvernorat: me.gouvernorat || "",
   },
   bio: { bio: me.bio || "" },
@@ -102,9 +111,9 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 function Section({ id, title, description, dirty, saving, error, onDismissError, onSave, invalidReason, children }) {
   return (
     <section id={id} className={`${card} scroll-mt-24 p-6`} aria-labelledby={`${id}-title`}>
-      <h2 id={`${id}-title`} className={sectionTitle}>
+      <h3 id={`${id}-title`} className={sectionTitle}>
         {title}
-      </h2>
+      </h3>
       {description && <p className="m-0 mt-1 text-[13px] text-[var(--muted)]">{description}</p>}
       {error && (
         <div className="mt-4">
@@ -361,13 +370,13 @@ export default function Profile() {
       .join("")
       .toUpperCase() || (me.email || "?")[0].toUpperCase();
   const avatar = avatarPreview || me.avatarUrl;
-  const subtitle = ["Étudiant", me.specialty, me.etab].filter(Boolean).join(" · ");
+  const subtitle = ["Étudiant", specialtyLabel(me.specialty), me.etab].filter(Boolean).join(" · ");
 
   const checklist = [
     { done: Boolean(me.avatarUrl), label: "Ajouter une photo", target: "profil-identite" },
     { done: Boolean(me.bio?.trim()), label: "Rédiger une présentation", target: "profil-presentation" },
     { done: (me.skills || []).length > 0, label: "Ajouter des compétences", target: "profil-competences" },
-    { done: Boolean(me.cvFileName), label: "Déposer votre CV", target: "profil-cv" },
+    { done: Boolean(me.cvFileName || me.cvKey), label: "Déposer votre CV", target: "profil-cv" },
     { done: LINKS.some((link) => me.links?.[link.key]), label: "Ajouter un lien", target: "profil-liens" },
     { done: Boolean(me.gouvernorat), label: "Indiquer votre gouvernorat", target: "profil-parcours" },
     { done: Boolean(normalizeDepartment(me.department)), label: "Choisir votre département", target: "profil-parcours" },
@@ -381,7 +390,7 @@ export default function Profile() {
   const lastNameError = !identity.lastName.trim() ? "Le nom est obligatoire." : "";
   const contactError = identity.contactEmail && !EMAIL_RE.test(identity.contactEmail) ? "Saisissez une adresse e-mail valide." : "";
   const linkErrors = Object.fromEntries(LINKS.map((link) => [link.key, linkError(link, links[link.key])]));
-  const showCvDropzone = !me.cvFileName || cvReplacing;
+  const showCvDropzone = !(me.cvFileName || me.cvKey) || cvReplacing;
 
   return (
     <section className="student-page">
@@ -438,7 +447,7 @@ export default function Profile() {
             </p>
           )}
 
-          <h2 className={`${sectionTitle} mt-5`}>{fullName}</h2>
+          <h3 className={`${sectionTitle} mt-5`}>{fullName}</h3>
           <p className="m-0 mt-1 text-[13px] text-[var(--muted)]">{subtitle}</p>
           <p className="m-0 mt-1 break-all text-[12px] text-[var(--text)]">{me.email}</p>
 
@@ -570,7 +579,13 @@ export default function Profile() {
                 placeholder="Choisir une spécialité"
                 value={path.specialty}
                 onChange={(value) => setField("path", "specialty", value)}
-                options={[...new Set([...SPECIALTIES, ...(path.specialty ? [path.specialty] : [])])].map((value) => ({ value, label: value }))}
+                options={[
+                  ...SPECIALTIES,
+                  ...(normalizeSpecialty(path.specialty) &&
+                  !SPECIALTIES.some((item) => item.value === normalizeSpecialty(path.specialty))
+                    ? [{ value: normalizeSpecialty(path.specialty), label: specialtyLabel(path.specialty) }]
+                    : []),
+                ]}
               />
             </div>
             <SelectField
@@ -692,17 +707,21 @@ export default function Profile() {
             onDismissError={() => setErrors((value) => ({ ...value, cv: null }))}
             onSave={showCvDropzone ? uploadCv : undefined}
           >
-            {me.cvFileName && !cvReplacing && (
+            {(me.cvFileName || me.cvKey) && !cvReplacing && (
               <div className="flex flex-col gap-3 rounded-[4px] border border-[var(--border)] bg-[var(--bg)] px-4 py-3">
                 <div className="flex items-center gap-3">
                 <span className="grid h-10 w-10 place-items-center rounded-[4px] border border-[var(--border)] bg-[var(--surface)] text-[var(--danger)]">
                   <FileText size={18} aria-hidden="true" />
                 </span>
                 <div className="min-w-0 flex-1">
-                  <strong className="block truncate text-[13px] text-[var(--text)]">{me.cvFileName}</strong>
-                  <span className="text-[12px] text-[var(--muted)]">
-                    {formatBytes(me.cvSize)} · déposé le {formatDate(me.cvUploadedAt)}
-                  </span>
+                  <strong className="block truncate text-[13px] text-[var(--text)]">{me.cvFileName || "CV.pdf"}</strong>
+                  {me.cvSize && me.cvUploadedAt ? (
+                    <span className="text-[12px] text-[var(--muted)]">
+                      {formatBytes(me.cvSize)} · déposé le {formatDate(me.cvUploadedAt)}
+                    </span>
+                  ) : (
+                    <span className="text-[12px] text-[var(--muted)]">CV enregistré sur votre compte</span>
+                  )}
                 </div>
                 </div>
                 <div className="flex flex-wrap gap-2">

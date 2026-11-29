@@ -7,6 +7,7 @@ import NotificationBell from "../NotificationBell";
 import ConfirmDialog from "../ui/ConfirmDialog";
 import IconButton from "../ui/IconButton";
 import ThemeToggle from "../ThemeToggle";
+import Breadcrumbs from "../ui/Breadcrumbs";
 
 function initialsFor(user) {
   return (
@@ -143,6 +144,7 @@ function ShellContent({
           >
             <Menu size={21} />
           </IconButton>
+          <Breadcrumbs />
           <div className="topbar-actions">
             <NotificationBell
               notificationRouteMap={notificationRouteMap}
