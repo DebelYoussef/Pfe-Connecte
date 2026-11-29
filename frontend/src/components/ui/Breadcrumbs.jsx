@@ -6,7 +6,6 @@ const LABELS = {
   comptes: "Comptes",
   etablissements: "Établissements",
   company: "Entreprise",
-  offres: "Offres",
   nouvelle: "Nouvelle offre",
   modifier: "Modifier",
   candidatures: "Candidatures",
@@ -30,6 +29,16 @@ const LABELS = {
   echeance: "Échéance du PFE",
 };
 
+const DETAIL_LABELS = {
+  offres: "Détail de l’offre",
+  conventions: "Détail de la convention",
+  journaux: "Journal du stagiaire",
+  rapports: "Détail du rapport",
+  etudiants: "Dossier étudiant",
+  etablissements: "Détail de l’établissement",
+  candidatures: "Détail de la candidature",
+};
+
 export default function Breadcrumbs() {
   const { pathname } = useLocation();
   const segments = pathname.split("/").filter(Boolean);
@@ -37,8 +46,11 @@ export default function Breadcrumbs() {
 
   const items = segments.map((segment, index) => {
     const to = `/${segments.slice(0, index + 1).join("/")}`;
-    const label = LABELS[segment] ||
-      decodeURIComponent(segment).replaceAll("-", " ");
+    const previous = segments[index - 1];
+    const hasDynamicSegment = index > 0 && !LABELS[segment] && !/^(?:admin|company|student|teacher|responsable)$/.test(segment);
+    const label = hasDynamicSegment
+      ? (DETAIL_LABELS[previous] || LABELS[previous] || "Détail")
+      : (LABELS[segment] || decodeURIComponent(segment).replaceAll("-", " "));
     return { to, label };
   });
 

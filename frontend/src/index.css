@@ -3340,6 +3340,10 @@ h2 {
 .student-topbar {
   justify-content: flex-start;
 }
+.student-topbar > .breadcrumbs {
+  margin: 0 16px;
+  min-width: 0;
+}
 .topbar-actions {
   margin-left: auto;
 }

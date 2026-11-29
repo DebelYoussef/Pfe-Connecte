@@ -103,6 +103,7 @@ function AdminShell() {
       </aside>
       <div className="student-main">
         <header className="student-topbar">
+          <Breadcrumbs />
           <div className="topbar-actions">
             <NotificationBell
               notificationRouteMap={notificationRouteMap}
@@ -113,7 +114,6 @@ function AdminShell() {
           </div>
         </header>
         <main className="student-content">
-          <Breadcrumbs />
           <Outlet context={{ notificationRouteMap, homePath: "/admin" }} />
         </main>
       </div>

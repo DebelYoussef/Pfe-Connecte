@@ -144,6 +144,7 @@ function ShellContent({
           >
             <Menu size={21} />
           </IconButton>
+          <Breadcrumbs />
           <div className="topbar-actions">
             <NotificationBell
               notificationRouteMap={notificationRouteMap}
@@ -161,7 +162,6 @@ function ShellContent({
           </div>
         </header>
         <main className="student-content">
-          <Breadcrumbs />
           <Outlet context={{ notificationRouteMap, homePath: basePath }} />
         </main>
       </div>

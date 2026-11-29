@@ -646,6 +646,9 @@ async function mockUpdateMe(partial) {
   return mockGetMe();
 }
 export async function createCvUploadUrl() {
+  if (REAL.me) {
+    return api("/v1/me/cv-upload-url", { method: "POST" });
+  }
   return wait({
     url: "/mock-cv-upload",
     fields: {},
@@ -655,6 +658,13 @@ export async function createCvUploadUrl() {
 }
 // NOT IN API YET: download link for the student's own CV.
 export async function getCvDownloadUrl() {
+  if (REAL.me) {
+    // NEEDS BACKEND: the contract has no endpoint to download or expose the student's stored CV.
+    return wait({
+      url: "#cv",
+      expiresIn: 300,
+    });
+  }
   return wait({
     url: mockCvBlob ? URL.createObjectURL(mockCvBlob) : "#cv",
     expiresIn: 300,
@@ -662,6 +672,14 @@ export async function getCvDownloadUrl() {
 }
 // NOT IN API YET: removing the CV.
 export async function deleteMyCv() {
+  if (REAL.me) {
+    throw {
+      status: 501,
+      code: "NOT_IMPLEMENTED",
+      message: "La suppression du CV n’est pas disponible dans l’API.",
+      details: {},
+    };
+  }
   mockCvBlob = null;
   patchProfileExtras({ cvFileName: null, cvSize: null, cvUploadedAt: null });
   return getMe();
