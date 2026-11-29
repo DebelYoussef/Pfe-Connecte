@@ -1,0 +1,514 @@
+.convention-next-step {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  padding: 18px 20px;
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--primary);
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--primary) 6%, var(--surface));
+}
+.convention-next-step h3,
+.convention-next-step-title,
+.convention-next-step-message {
+  margin: 0;
+}
+.convention-next-step h3 {
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.convention-next-step-title {
+  margin-top: 5px;
+  color: var(--text);
+  font-size: 16px;
+  font-weight: 700;
+}
+.convention-next-step-message {
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.convention-next-step-button {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 0 14px;
+  border: 1px solid var(--primary);
+  border-radius: 4px;
+  background: var(--primary);
+  color: var(--primary-contrast);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.convention-next-step-button:hover {
+  border-color: var(--primary-hover);
+  background: var(--primary-hover);
+}
+.convention-next-step-button:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 3px;
+}
+.convention-completion .completion-meters {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+}
+.convention-completion .completion-meter {
+  display: grid;
+  gap: 6px;
+}
+.convention-completion .completion-meter-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 20px;
+}
+.convention-completion .completion-meter-heading strong {
+  color: var(--text);
+}
+.convention-completion .completion-meter-heading span {
+  margin-left: auto;
+  text-align: right;
+}
+.convention-completion .completion-meter-track {
+  width: 100%;
+  height: 6px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--border);
+}
+.convention-completion .completion-meter-track span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--primary);
+  transition: width 180ms ease;
+}
+.convention-completion .completion-meter.is-complete .completion-meter-track span {
+  background: var(--primary-hover);
+}
+.convention-student-info .convention-section-heading {
+  margin-bottom: 20px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--border);
+}
+.convention-student-info .convention-section-heading h3 {
+  font-size: 20px;
+}
+.convention-student-info .convention-section-heading p {
+  margin: 5px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.convention-info-form {
+  gap: 18px;
+}
+.student-field-group {
+  display: grid;
+  gap: 14px;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface);
+}
+.student-field-group > h3 {
+  margin: 0;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 700;
+}
+.student-fields-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px 20px;
+}
+.student-fields-grid > * {
+  min-width: 0;
+}
+.convention-field {
+  display: grid;
+  min-width: 0;
+  align-content: start;
+  gap: 4px;
+}
+.convention-field-label {
+  min-height: 20px;
+  margin-bottom: 6px;
+  font-size: 13px;
+}
+.student-fields-grid .convention-field textarea,
+.student-fields-grid .convention-field input {
+  min-height: 42px;
+  padding: 10px 12px;
+  background: var(--surface);
+  transition:
+    border-color 140ms ease,
+    box-shadow 140ms ease;
+}
+.student-fields-grid .convention-field textarea {
+  min-height: 92px;
+}
+.student-fields-grid .convention-field input:hover:not(:disabled),
+.student-fields-grid .convention-field textarea:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--primary) 50%, var(--border));
+}
+.student-fields-grid .convention-field input:focus-visible,
+.student-fields-grid .convention-field textarea:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--primary) 25%, transparent);
+  outline-offset: 1px;
+  box-shadow: none;
+}
+.student-fields-grid .field-help,
+.student-fields-grid .field-error {
+  margin: 5px 0 0;
+  font-size: 12px;
+}
+.convention-field-label b {
+  margin-left: -4px;
+  color: var(--danger);
+}
+.sensitive-field-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 7px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--bg) 70%, var(--surface));
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+.convention-auto-field {
+  gap: 6px;
+}
+.auto-field-value {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 42px;
+  padding: 8px 10px 8px 12px;
+  background: color-mix(in srgb, var(--bg) 72%, var(--surface));
+}
+.auto-field-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  line-height: 1.45;
+}
+.auto-field-chip {
+  flex: none;
+  padding: 4px 8px;
+  border-color: color-mix(in srgb, var(--primary) 25%, var(--border));
+  background: color-mix(in srgb, var(--primary) 8%, var(--surface));
+  color: var(--primary);
+  font-size: 10px;
+}
+.auto-field-profile-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  width: max-content;
+  max-width: 100%;
+  white-space: nowrap;
+  font-size: 11px;
+  text-underline-offset: 3px;
+}
+.auto-field-profile-link:hover {
+  color: var(--primary-hover);
+}
+.auto-field-profile-link:focus-visible {
+  border-radius: 2px;
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+.convention-student-info .request-modification {
+  cursor: pointer;
+}
+.convention-student-info .request-modification:hover {
+  border-color: var(--primary);
+  color: var(--primary);
+}
+.convention-student-info .request-modification:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 3px;
+}
+.student-field-group .convention-field-textarea {
+  grid-column: 1 / -1;
+}
+.convention-save-row {
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+.convention-save-row .submit-button {
+  min-height: 42px;
+  padding: 0 16px;
+  font-size: 13px;
+  cursor: pointer;
+}
+.convention-save-row .submit-button:disabled,
+.convention-action-bar button:disabled {
+  border-color: var(--border);
+  background: color-mix(in srgb, var(--bg) 75%, var(--surface));
+  color: var(--muted);
+  box-shadow: none;
+  cursor: not-allowed;
+}
+.convention-save-row .submit-button:disabled:hover,
+.convention-action-bar button:disabled:hover {
+  border-color: var(--border);
+  background: color-mix(in srgb, var(--bg) 75%, var(--surface));
+  color: var(--muted);
+}
+.convention-dirty-message {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.convention-action-reason {
+  flex: 1 1 180px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.convention-action-bar .submit-button,
+.convention-action-bar .secondary-button,
+.convention-action-bar .danger-outline-button {
+  cursor: pointer;
+}
+.student-convention-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
+  align-items: start;
+  gap: 22px;
+}
+.student-convention-layout > *,
+.student-convention-aside > * {
+  min-width: 0;
+}
+.student-convention-aside {
+  display: grid;
+  align-content: start;
+  gap: 14px;
+}
+.student-convention-aside > section:first-child {
+  position: sticky;
+  top: 12px;
+  max-height: calc(100vh - 24px);
+  overflow: auto;
+  scrollbar-color: var(--border) transparent;
+}
+.convention-action-bar {
+  position: sticky;
+  z-index: 3;
+  bottom: 12px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--surface);
+  box-shadow: 0 4px 14px color-mix(in srgb, var(--text) 10%, transparent);
+}
+.convention-action-bar .secondary-button:hover:not(:disabled) {
+  border-color: var(--primary);
+  color: var(--primary);
+}
+.verify-card button:hover:not(:disabled),
+.verify-card a:hover,
+.paper-reveal-button:hover {
+  color: var(--primary-hover);
+}
+.verify-card button:disabled {
+  border-color: var(--border);
+  background: color-mix(in srgb, var(--bg) 75%, var(--surface));
+  color: var(--muted);
+  cursor: not-allowed;
+}
+.verify-card button:focus-visible,
+.verify-card a:focus-visible,
+.paper-reveal-button:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 3px;
+}
+.convention-action-bar .secondary-button:focus-visible,
+.convention-action-bar .submit-button:focus-visible,
+.convention-action-bar .danger-outline-button:focus-visible,
+.convention-save-row .submit-button:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 3px;
+}
+.convention-action-bar .status-badge,
+.student-page.convention-page .status-badge,
+.company-convention-detail-page .status-badge {
+  white-space: nowrap;
+}
+.student-page.convention-page .status-badge,
+.company-convention-detail-page .status-badge {
+  border: 1px solid color-mix(in srgb, var(--primary) 25%, var(--border));
+  background: color-mix(in srgb, var(--primary) 10%, var(--surface));
+  color: var(--text);
+}
+.student-page.convention-page .status-approved,
+.company-convention-detail-page .status-approved {
+  border-color: color-mix(in srgb, var(--primary) 55%, var(--border));
+  background: color-mix(in srgb, var(--primary) 16%, var(--surface));
+  color: var(--text);
+}
+.paper-document-field.is-locked {
+  background: color-mix(in srgb, var(--bg) 45%, var(--surface));
+}
+.verification-hash {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.verification-hash code {
+  overflow-wrap: anywhere;
+}
+.convention-tracker-waiting {
+  margin: -20px 0 24px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.paper-document-print-status {
+  display: none;
+}
+
+@media (max-width: 899px) {
+  .student-fields-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .student-field-group .convention-field-textarea {
+    grid-column: auto;
+  }
+  .convention-next-step {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+}
+
+@media (max-width: 1100px) {
+  .student-convention-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .student-convention-aside > section:first-child {
+    position: static;
+    max-height: none;
+    overflow: visible;
+  }
+}
+
+@media (max-width: 560px) {
+  .convention-completion .completion-meter-heading {
+    align-items: flex-start;
+  }
+  .convention-action-bar {
+    align-items: stretch;
+  }
+  .convention-action-bar .submit-button,
+  .convention-action-bar .secondary-button,
+  .convention-action-bar .danger-outline-button {
+    flex: 1 1 100%;
+    justify-content: center;
+  }
+}
+
+@media print {
+  @page {
+    size: A4;
+  }
+  .convention-next-step {
+    display: none !important;
+  }
+  .convention-tracker-waiting {
+    display: none !important;
+  }
+  .paper-document {
+    position: relative !important;
+    display: block !important;
+    width: 100% !important;
+    min-height: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: 0 !important;
+    background: var(--surface) !important;
+    color: var(--text) !important;
+    box-shadow: none !important;
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+  .paper-document h3,
+  .paper-document h4,
+  .paper-document h5,
+  .paper-document p,
+  .paper-document strong,
+  .paper-document span,
+  .paper-document code,
+  .paper-document dt,
+  .paper-document dd,
+  .paper-document small,
+  .paper-document th,
+  .paper-document td {
+    color: var(--text) !important;
+  }
+  .paper-document-section,
+  .paper-document-articles,
+  .paper-document-title,
+  .paper-document-signatures th,
+  .paper-document-signatures td {
+    border-color: var(--border) !important;
+  }
+  .paper-document-print-status {
+    display: block !important;
+    margin: 0 !important;
+    color: var(--text) !important;
+    font: 600 11px "IBM Plex Sans", sans-serif !important;
+    text-align: right;
+  }
+  .paper-document-section,
+  .paper-document-article,
+  .paper-document-signatures,
+  .paper-document-title,
+  .paper-document-header {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+  .paper-missing-screen,
+  .paper-reveal-button,
+  .paper-document-legend,
+  .integrity-line,
+  .paper-field-help {
+    display: none !important;
+  }
+  .paper-missing {
+    display: block !important;
+    min-height: 1em;
+    border: 0 !important;
+    background: transparent !important;
+  }
+  .paper-missing-print {
+    display: block !important;
+    min-height: 1em;
+    border-bottom: 1px dotted var(--text);
+  }
+}

@@ -15,7 +15,7 @@ const labels = {
   REQUESTED: "Demandée",
   ASSIGNED: "Assignée",
   UNDER_REVIEW: "En cours de révision",
-  CHANGES_REQUESTED: "Modifications demandées",
+  CHANGES_REQUESTED: "Modification demandée",
   VALIDATED: "Validé",
   OPEN: "Ouverte",
   CLOSED: "Fermée",

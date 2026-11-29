@@ -34,8 +34,9 @@ function Meter({ label, progress }) {
   const ratio = progress.total
     ? Math.min(100, Math.round((progress.done / progress.total) * 100))
     : 0;
+  const complete = progress.done === progress.total;
   return (
-    <div className="completion-meter">
+    <div className={`completion-meter${complete ? " is-complete" : ""}`}>
       <div className="completion-meter-heading">
         <strong>{label}</strong>
         <span>

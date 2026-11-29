@@ -1,4 +1,4 @@
-import { Lock, UserRound } from "lucide-react";
+import { AlertCircle, Lock, UserRound } from "lucide-react";
 import { Link } from "react-router-dom";
 import { validateField } from "../../lib/conventionDocument";
 import Tooltip from "../ui/Tooltip";
@@ -48,10 +48,8 @@ export default function ConventionForm({
       <div className="convention-auto-field" key={field.key}>
         <span className="convention-field-label">{field.label}</span>
         <div className="auto-field-value">
-          <span>{values[field.key] || "—"}</span>
-          <span className="auto-field-chip">
-            Renseigné automatiquement
-          </span>
+          <span className="auto-field-text">{values[field.key] || "—"}</span>
+          <span className="auto-field-chip">Automatique</span>
         </div>
         {(field.helpText ||
           (field.binding === "offer.durationWeeks" && durationHint)) && (
@@ -108,9 +106,9 @@ export default function ConventionForm({
             <fieldset
               className="student-field-group"
               key={section.id}
-              disabled={false}
+              aria-labelledby={`convention-section-${section.id}`}
             >
-              <legend>{section.title}</legend>
+              <h3 id={`convention-section-${section.id}`}>{section.title}</h3>
               <div className="student-fields-grid">
                 {fields.map((field) =>
                   field.source === "AUTO" ? (
@@ -164,10 +162,15 @@ export default function ConventionForm({
                 {dirtyFieldCount > 1 ? "s" : ""}
               </small>
             )}
+            {dirty && (
+              <small className="convention-dirty-message">
+                <AlertCircle aria-hidden="true" size={14} />
+                Modifications non enregistrées
+              </small>
+            )}
           </div>
         )}
       </form>
-
     </section>
   );
 }
@@ -202,12 +205,16 @@ function FieldInput({
   };
 
   return (
-    <label className="convention-field" htmlFor={controlId}>
+    <label
+      className={`convention-field${field.type === "textarea" ? " convention-field-textarea" : ""}`}
+      htmlFor={controlId}
+    >
       <span className="convention-field-label">
         {field.label}
         {field.required && <b aria-hidden="true"> *</b>}
-        {field.sensitive && (
+        {field.sensitive && !field.required && (
           <small className="sensitive-field-note">
+            <Lock aria-hidden="true" size={11} />
             Facultatif · confidentiel
           </small>
         )}

@@ -14,6 +14,7 @@ import ConfirmDialog from "../ui/ConfirmDialog";
 import IconButton from "../ui/IconButton";
 import NotificationBell from "../NotificationBell";
 import ThemeToggle from "../ThemeToggle";
+import Breadcrumbs from "../ui/Breadcrumbs";
 
 const notificationRouteMap = {
   INSTITUTION: "/admin/etablissements/{refId}",
@@ -112,6 +113,7 @@ function AdminShell() {
           </div>
         </header>
         <main className="student-content">
+          <Breadcrumbs />
           <Outlet context={{ notificationRouteMap, homePath: "/admin" }} />
         </main>
       </div>

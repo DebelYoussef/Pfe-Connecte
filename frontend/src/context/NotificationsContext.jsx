@@ -70,6 +70,10 @@ export function NotificationsProvider({
       if (active) return load();
       return null;
     });
+    const refreshMockJournals = () => {
+      if (active) void Promise.resolve().then(() => load());
+    };
+    window.addEventListener("pfe:mock-journals-changed", refreshMockJournals);
     if (autoRefresh) {
       const timer = window.setInterval(refreshVisible, 60000);
       window.addEventListener("focus", refreshVisible);
@@ -79,10 +83,12 @@ export function NotificationsProvider({
         window.clearInterval(timer);
         window.removeEventListener("focus", refreshVisible);
         document.removeEventListener("visibilitychange", refreshVisible);
+        window.removeEventListener("pfe:mock-journals-changed", refreshMockJournals);
       };
     }
     return () => {
       active = false;
+      window.removeEventListener("pfe:mock-journals-changed", refreshMockJournals);
     };
   }, [autoRefresh, load]);
   const unread = items.filter((item) => !item.read).length;

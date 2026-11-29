@@ -916,6 +916,37 @@ h2 {
   margin: 0 auto;
   padding: 38px 42px 60px;
 }
+.breadcrumbs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: -14px 0 18px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.breadcrumbs-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.breadcrumbs a {
+  color: var(--muted);
+  text-decoration: none;
+}
+.breadcrumbs a:hover {
+  color: var(--primary);
+  text-decoration: underline;
+}
+.breadcrumbs [aria-current="page"] {
+  color: var(--text);
+  font-weight: 600;
+}
+.breadcrumbs-separator {
+  color: var(--muted);
+  flex: none;
+}
 .home-dashboard {
   max-width: 1360px;
   margin: auto;
@@ -1857,6 +1888,23 @@ h2 {
   padding: 13px 15px;
   border-left: 3px solid var(--accent);
   background: #e8b13a26;
+  color: var(--text);
+}
+.journal-change-alert {
+  margin-bottom: 20px;
+  padding: 13px 15px;
+  border: 1px solid color-mix(in srgb, var(--accent) 55%, var(--border));
+  border-left: 3px solid var(--accent);
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+}
+.journal-change-alert a { color: var(--accent); text-decoration: none; }
+.journal-change-banner {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border)) !important;
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface)) !important;
   color: var(--text);
   font-size: 13px;
 }
@@ -2970,10 +3018,14 @@ h2 {
   font-weight: 600;
 }
 .status-rejected,
-.status-declined,
-.status-changes_requested {
+.status-declined {
   background: #b3261e18;
   color: var(--danger);
+}
+.status-changes_requested {
+  background: #e8b13a33;
+  color: var(--accent);
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border));
 }
 .status-approved,
 .status-validated,
@@ -3039,11 +3091,11 @@ h2 {
   background: var(--surface);
   box-shadow: 0 18px 50px #0004;
 }
-.confirm-dialog h2 {
+.confirm-dialog h3 {
+  margin: 0 0 10px;
   font:
-    600 28px "Source Serif 4",
-    Georgia,
-    serif;
+    600 18px "IBM Plex Sans",
+    sans-serif;
 }
 .confirm-dialog p {
   color: var(--muted);
@@ -6660,6 +6712,39 @@ a.company-dashboard-stat:hover {
 }
 .company-entry-comment p { margin: 0; }
 .company-entry-comment p + p { margin-top: 5px; }
+.company-entry-actions {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 8px;
+}
+.company-entry-actions .company-primary-button,
+.company-entry-actions .company-secondary-button {
+  width: auto;
+  min-height: 34px;
+  padding: 7px 10px;
+}
+.company-entry-change-request {
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--accent) 55%, var(--border));
+  border-left: 3px solid var(--accent);
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+  color: var(--text);
+  font-size: 12px;
+}
+.company-entry-change-request p { margin: 0; }
+.company-entry-change-label {
+  color: var(--accent);
+  font-weight: 700;
+}
+.company-count-pill-amber {
+  border: 1px solid color-mix(in srgb, var(--accent) 55%, var(--border));
+  background: color-mix(in srgb, var(--accent) 14%, var(--surface));
+  color: var(--text);
+  white-space: nowrap;
+}
 .company-info-note {
   display: flex;
   align-items: flex-start;

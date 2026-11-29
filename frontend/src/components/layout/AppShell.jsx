@@ -7,6 +7,7 @@ import NotificationBell from "../NotificationBell";
 import ConfirmDialog from "../ui/ConfirmDialog";
 import IconButton from "../ui/IconButton";
 import ThemeToggle from "../ThemeToggle";
+import Breadcrumbs from "../ui/Breadcrumbs";
 
 function initialsFor(user) {
   return (
@@ -160,6 +161,7 @@ function ShellContent({
           </div>
         </header>
         <main className="student-content">
+          <Breadcrumbs />
           <Outlet context={{ notificationRouteMap, homePath: basePath }} />
         </main>
       </div>

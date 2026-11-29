@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { ArrowLeft, Check } from "lucide-react";
+import { ArrowLeft, Check, MessageSquareText } from "lucide-react";
 import { CompanyAvatar } from "./CompanyVisuals";
 import ErrorBanner from "../ErrorBanner";
 import ConfirmDialog from "../ui/ConfirmDialog";
@@ -13,6 +13,7 @@ import {
   listMyInterns,
   listStudentJournals,
   validateJournalEntry,
+  requestJournalChanges,
 } from "../../services.company";
 import { formatWeekRange, isoWeek } from "../../pages/student/parts/weeks";
 
@@ -28,6 +29,7 @@ function formatDate(value) {
 }
 
 function weekStatus(week, entry, currentWeek) {
+  if (entry?.state === "CHANGES_REQUESTED") return { code: "CHANGES_REQUESTED", label: "Modification demandée" };
   if (entry?.validated) return { code: "VALIDATED", label: "Validée" };
   if (entry) return { code: "SUBMITTED", label: "Soumise" };
   if (week < currentWeek) return { code: "PENDING", label: "En retard" };
@@ -42,6 +44,7 @@ export default function CompanyJournalDetail() {
   const [loadError, setLoadError] = useState(null);
   const [actionError, setActionError] = useState("");
   const [selectedEntry, setSelectedEntry] = useState(null);
+  const [dialogAction, setDialogAction] = useState("VALIDATE");
   const [comment, setComment] = useState("");
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState("");
@@ -133,6 +136,29 @@ export default function CompanyJournalDetail() {
           error?.message || "L’entrée n’a pas pu être validée.",
         );
       }
+
+      async function submitChangeRequest() {
+        if (!selectedEntry) return;
+        const value = comment.trim();
+        if (!value) return;
+        setBusy(true);
+        setActionError("");
+        try {
+          await requestJournalChanges(studentId, selectedEntry.week, { comment: value });
+          setSelectedEntry(null);
+          setComment("");
+          setToast("La modification a été demandée.");
+        } catch (error) {
+          if (error?.status === 409) {
+            await load();
+            setActionError("Cette entrée a changé d’état. La liste a été actualisée.");
+          } else {
+            setActionError(error?.message || "La demande de modification n’a pas pu être envoyée.");
+          }
+        } finally {
+          setBusy(false);
+        }
+      }
     } finally {
       setBusy(false);
     }
@@ -140,6 +166,7 @@ export default function CompanyJournalDetail() {
 
   const closeDialog = () => {
     setSelectedEntry(null);
+    setDialogAction("VALIDATE");
     setComment("");
   };
 
@@ -237,18 +264,40 @@ export default function CompanyJournalDetail() {
                             )}
                           </blockquote>
                         )}
-                        {!entry.validated && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setSelectedEntry(entry);
-                              setComment("");
-                            }}
-                            className="company-primary-button"
-                          >
-                            <Check className="size-4" aria-hidden="true" />
-                            Valider
-                          </button>
+                        {entry.state === "CHANGES_REQUESTED" && entry.changeRequest && (
+                          <blockquote className="company-entry-change-request">
+                            <p className="company-entry-change-label">Modification demandée</p>
+                            <p className="mt-2 italic">« {entry.changeRequest.comment} »</p>
+                            <p className="mt-2 text-sm font-medium">En attente de l’étudiant</p>
+                          </blockquote>
+                        )}
+                        {(entry.state || (entry.validated ? "VALIDATED" : "SUBMITTED")) === "SUBMITTED" && (
+                          <div className="company-entry-actions">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSelectedEntry(entry);
+                                setDialogAction("VALIDATE");
+                                setComment("");
+                              }}
+                              className="company-primary-button interactive"
+                            >
+                              <Check className="size-4" aria-hidden="true" />
+                              Valider
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSelectedEntry(entry);
+                                setDialogAction("REQUEST");
+                                setComment("");
+                              }}
+                              className="company-secondary-button interactive"
+                            >
+                              <MessageSquareText className="size-4" aria-hidden="true" />
+                              Demander une modification
+                            </button>
+                          </div>
                         )}
                       </div>
                     ) : (
@@ -282,16 +331,36 @@ export default function CompanyJournalDetail() {
 
       <ConfirmDialog
         open={Boolean(selectedEntry)}
-        title="Valider cette entrée ?"
-        body="Vous pouvez ajouter un commentaire facultatif avant de valider l’entrée."
-        confirmLabel={busy ? "Validation…" : "Valider l'entrée"}
-        confirmDisabled={busy}
-        confirmTooltip={busy ? "Validation en cours." : undefined}
+        title={dialogAction === "REQUEST" ? "Demander une modification ?" : "Valider cette entrée ?"}
+        body={
+          dialogAction === "REQUEST"
+            ? "L’étudiant sera notifié et pourra modifier son entrée."
+            : "Vous pouvez ajouter un commentaire facultatif avant de valider l’entrée."
+        }
+        confirmLabel={
+          dialogAction === "REQUEST"
+            ? busy ? "Envoi…" : "Demander une modification"
+            : busy ? "Validation…" : "Valider l'entrée"
+        }
+        confirmDisabled={
+          busy || (dialogAction === "REQUEST" && !comment.trim())
+        }
+        confirmTooltip={
+          busy
+            ? "Action en cours."
+            : dialogAction === "REQUEST" && !comment.trim()
+              ? "Ajoutez un commentaire pour demander une modification."
+              : undefined
+        }
         onCancel={closeDialog}
-        onConfirm={() => void submitValidation()}
+        onConfirm={() =>
+          dialogAction === "REQUEST"
+            ? void submitChangeRequest()
+            : void submitValidation()
+        }
       >
         <label className="mt-4 grid gap-2 text-sm font-medium text-ink">
-          Commentaire (facultatif)
+          {dialogAction === "REQUEST" ? "Commentaire (obligatoire)" : "Commentaire (facultatif)"}
           <textarea
             value={comment}
             maxLength={1000}

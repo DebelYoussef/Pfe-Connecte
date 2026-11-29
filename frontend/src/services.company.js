@@ -10,6 +10,14 @@ import {
   signConvention as signMockConvention,
   toConventionView,
 } from "./mock/conventionStore";
+import {
+  ensureMockJournalEntry,
+  listMockJournalEntries,
+  listMockJournalNotifications,
+  markMockJournalNotificationRead,
+  requestMockJournalChanges,
+  validateMockJournalEntry,
+} from "./mock/journalStore";
 
 export const REAL = {
   me: true,
@@ -19,6 +27,7 @@ export const REAL = {
   journals: false,
   reports: false,
   notifications: false,
+  pdf: false, // NEEDS BACKEND (official PDF with signatures and QR)
 };
 
 export const COMPANY_DATA_CHANGED_EVENT = "pfe:company-data-changed";
@@ -1353,9 +1362,11 @@ export async function listMyInterns({ limit = 100, cursor = null } = {}) {
     );
     if (!convention) return [];
     const student = studentFor(store, intern.studentId);
-    const journals = store.journals.filter(
+    const localJournals = store.journals.filter(
       (entry) => entry.studentId === intern.studentId,
     );
+    localJournals.forEach((entry) => ensureMockJournalEntry(entry));
+    const journals = listMockJournalEntries(intern.studentId);
     const expectedWeeks = [...(intern.expectedWeeks || [])];
     const submittedWeeks = new Set(journals.map((entry) => entry.week));
     const currentWeek = currentIsoWeek();
@@ -1367,8 +1378,11 @@ export async function listMyInterns({ limit = 100, cursor = null } = {}) {
         (week) => week < currentWeek && !submittedWeeks.has(week),
       ),
       // NOT IN API YET: counts and display details enrich the approved intern.
-      validatedCount: journals.filter((entry) => entry.validated).length,
-      toValidateCount: journals.filter((entry) => !entry.validated).length,
+      validatedCount: journals.filter((entry) => entry.validated || entry.state === "VALIDATED").length,
+      toValidateCount: journals.filter((entry) =>
+        (entry.state || (entry.validated ? "VALIDATED" : "SUBMITTED")) === "SUBMITTED",
+      ).length,
+      waitingCount: journals.filter((entry) => entry.state === "CHANGES_REQUESTED").length,
       totalWeeks: expectedWeeks.length,
       studentName: studentName(store, intern.studentId),
       offerTitle: offerFor(store, convention.offerId)?.title || "Offre indisponible",
@@ -1423,9 +1437,9 @@ export async function listStudentJournals(
   }
   const store = storeFor(companyId);
   findCompanyIntern(store, companyId, studentId);
-  const items = store.journals
-    .filter((entry) => entry.studentId === studentId)
-    .sort((a, b) => b.week.localeCompare(a.week));
+  const existing = store.journals.filter((entry) => entry.studentId === studentId);
+  existing.forEach((entry) => ensureMockJournalEntry(entry));
+  const items = listMockJournalEntries(studentId);
   return wait(page(items, limit, cursor));
 }
 
@@ -1446,21 +1460,32 @@ export async function validateJournalEntry(
   }
   const store = storeFor(companyId);
   findCompanyIntern(store, companyId, studentId);
-  const value = String(comment ?? "");
-  if (value.length > 1000)
-    throw fail(400, "VALIDATION_ERROR", "Le commentaire ne peut pas dépasser 1000 caractères.");
-  const entry = store.journals.find(
-    (item) => item.studentId === studentId && item.week === week,
-  );
-  if (!entry) throw fail(404, "NOT_FOUND", "Cette entrée de journal est introuvable.");
-  if (entry.validated)
-    throw fail(409, "CONFLICT", "Cette entrée a déjà été validée.");
-  entry.validated = true;
-  entry.validatedBy = companyId;
-  entry.validatedAt = new Date().toISOString();
-  if (value.trim()) entry.comment = value.trim();
-  else delete entry.comment;
+  const existing = store.journals.find((item) => item.studentId === studentId && item.week === week);
+  if (existing) ensureMockJournalEntry(existing);
+  const entry = validateMockJournalEntry(studentId, week, comment, companyId);
   notifyCompanyDataChanged();
+  window.dispatchEvent(new Event("pfe:mock-journals-changed"));
+  return wait(copy(entry));
+}
+
+// NEEDS BACKEND: mock-only company action to request journal changes.
+export async function requestJournalChanges(
+  studentId,
+  week,
+  { comment = "" } = {},
+) {
+  const companyId = currentCompanyId();
+  if (REAL.journals) {
+    throw fail(501, "NOT_IMPLEMENTED", "La demande de modification du journal n’est pas disponible dans l’API.");
+  }
+  const store = storeFor(companyId);
+  findCompanyIntern(store, companyId, studentId);
+  const existing = store.journals.find((item) => item.studentId === studentId && item.week === week);
+  if (existing) ensureMockJournalEntry(existing);
+  const companyName = getUser()?.companyName || "L’entreprise";
+  const entry = requestMockJournalChanges(studentId, week, comment, companyName);
+  notifyCompanyDataChanged();
+  window.dispatchEvent(new Event("pfe:mock-journals-changed"));
   return wait(copy(entry));
 }
 
@@ -1619,7 +1644,10 @@ export async function simulateSupervisorReportDecision(
 
 export async function listCompanyNotifications({ limit = 100, cursor = null } = {}) {
   const store = storeFor();
-  const items = [...store.notifications].sort((a, b) =>
+  const shared = listMockJournalNotifications("COMPANY");
+  const items = [...shared, ...store.notifications.filter((item) =>
+    !shared.some((sharedItem) => sharedItem.id === item.id),
+  )].sort((a, b) =>
     b.createdAt.localeCompare(a.createdAt),
   );
   return wait(page(items, limit, cursor));
@@ -1627,6 +1655,8 @@ export async function listCompanyNotifications({ limit = 100, cursor = null } = 
 
 export async function markCompanyNotificationRead(id) {
   const store = storeFor();
+  const shared = markMockJournalNotificationRead(id);
+  if (shared) return wait(copy(shared));
   const notification = store.notifications.find((item) => item.id === id);
   if (!notification)
     throw fail(404, "NOT_FOUND", "Cette notification n’existe plus.");
