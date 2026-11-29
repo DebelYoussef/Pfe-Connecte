@@ -4631,7 +4631,8 @@ a.company-dashboard-stat:hover {
   gap: 12px;
   margin-bottom: 12px;
 }
-.company-dashboard-section-heading h2 {
+.company-dashboard-section-heading h2,
+.company-dashboard-section-heading h3 {
   margin: 0;
   font: 600 25px / 1.15 var(--serif);
 }
@@ -5229,7 +5230,8 @@ a.company-dashboard-stat:hover {
   border-radius: 4px;
   background: var(--surface);
 }
-.company-detail-card h2 {
+.company-detail-card h2,
+.company-detail-card h3 {
   margin: 0;
   font: 600 22px / 1.2 var(--serif);
 }
@@ -5368,7 +5370,8 @@ a.company-dashboard-stat:hover {
   border-radius: 4px;
   background: var(--surface);
 }
-.company-applications-offers > h2 {
+.company-applications-offers > h2,
+.company-applications-offers > h3 {
   margin: 0 0 14px;
   font: 600 20px / 1.25 var(--serif);
 }
@@ -5433,7 +5436,8 @@ a.company-dashboard-stat:hover {
   letter-spacing: 0.08em;
   text-transform: uppercase;
 }
-.company-applications-selected-offer h2 {
+.company-applications-selected-offer h2,
+.company-applications-selected-offer h3 {
   margin: 0;
   font: 600 20px / 1.3 var(--serif);
 }

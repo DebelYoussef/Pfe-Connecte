@@ -7,6 +7,7 @@ import PageHeader from "../../components/ui/PageHeader";
 import Skeleton from "../../components/ui/Skeleton";
 import StatusBadge from "../../components/ui/StatusBadge";
 import Toast from "../../components/ui/Toast";
+import { useCompanyData } from "./CompanyDataContext";
 import {
   getOffer,
   updateOffer,
@@ -52,18 +53,23 @@ function formatDate(value) {
   }).format(new Date(value));
 }
 
-function AccessError({ status, message }) {
+function AccessError({ status, message, onRetry }) {
   const forbidden = status === 403;
   return (
     <section className="company-offer-error-page" role="alert">
       <PageHeader eyebrow="Espace entreprise" title={forbidden ? "Accès refusé" : "Offre introuvable"} />
-      <p>{message || (forbidden ? "Vous ne pouvez pas consulter cette offre." : "Cette offre n’existe pas ou n’est plus disponible.")}</p>
+      <ErrorBanner
+        title={forbidden ? "Accès refusé" : "Offre introuvable"}
+        message={message || (forbidden ? "Vous ne pouvez pas consulter cette offre." : "Cette offre n’existe pas ou n’est plus disponible.")}
+        onRetry={onRetry}
+      />
       <Link className="company-primary-link" to="/company/offres">Retour à mes offres</Link>
     </section>
   );
 }
 
 export default function CompanyOfferDetail() {
+  const { replaceOffer } = useCompanyData();
   const { offerId } = useParams();
   const location = useLocation();
   const navigate = useNavigate();
@@ -115,6 +121,7 @@ export default function CompanyOfferDetail() {
         status: dialog.status,
       });
       setOffer(updated);
+      replaceOffer(updated);
       setToast(
         dialog.status === "OPEN"
           ? "Offre rouverte."
@@ -143,7 +150,7 @@ export default function CompanyOfferDetail() {
   }
 
   if (!offer && (error?.status === 403 || error?.status === 404))
-    return <AccessError status={error.status} message={error.message} />;
+    return <AccessError status={error.status} message={error.message} onRetry={load} />;
 
   if (error && !offer) {
     return (
@@ -157,7 +164,7 @@ export default function CompanyOfferDetail() {
     );
   }
 
-  if (!offer) return <AccessError status={404} />;
+  if (!offer) return <AccessError status={404} onRetry={load} />;
 
   const transitions = TRANSITIONS[offer.status] || [];
   const closedLabel = offer.status === "CLOSED" ? "Clôturée" : undefined;
@@ -196,7 +203,7 @@ export default function CompanyOfferDetail() {
 
       {error && (
         <ErrorBanner
-          title="Modification impossible"
+          title={error.status === 403 ? "Accès refusé" : error.status === 404 ? "Offre introuvable" : error.status === 409 ? "Modification impossible" : "Impossible de charger ou modifier l’offre"}
           message={error.message || "Veuillez réessayer."}
           onRetry={load}
         />
@@ -219,14 +226,14 @@ export default function CompanyOfferDetail() {
         <div className="company-offer-detail-main">
           <section className="company-detail-card">
             <div className="company-detail-card-heading">
-              <h2>Description</h2>
+              <h3>Description</h3>
               <StatusBadge status={offer.status} label={closedLabel} />
             </div>
             <p className="company-offer-description">{offer.description}</p>
           </section>
 
           <section className="company-detail-card">
-            <h2>Compétences demandées</h2>
+            <h3>Compétences demandées</h3>
             {offer.skills?.length ? (
               <ul className="company-detail-tags">
                 {offer.skills.map((skill) => <li key={skill}>{skill}</li>)}
@@ -235,7 +242,7 @@ export default function CompanyOfferDetail() {
           </section>
 
           <section className="company-detail-card">
-            <h2>Mots-clés</h2>
+            <h3>Mots-clés</h3>
             {offer.keywords?.length ? (
               <ul className="company-detail-tags">
                 {offer.keywords.map((keyword) => <li key={keyword}>{keyword}</li>)}
@@ -246,7 +253,7 @@ export default function CompanyOfferDetail() {
 
         <aside className="company-offer-detail-aside">
           <section className="company-detail-card">
-            <h2>Informations</h2>
+            <h3>Informations</h3>
             <ul className="company-offer-facts">
               <li><MapPin size={16} aria-hidden="true" /><span>Gouvernorat</span><strong>{offer.gouvernorat}</strong></li>
               <li><Clock size={16} aria-hidden="true" /><span>Durée</span><strong>{offer.durationWeeks} semaines</strong></li>
