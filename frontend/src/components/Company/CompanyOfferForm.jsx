@@ -1,374 +1,304 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { ArrowLeft } from "lucide-react";
+import { ArrowLeft, LoaderCircle, Save } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import ErrorBanner from "../../components/ErrorBanner";
-import ConfirmDialog from "../../components/ui/ConfirmDialog";
-import PageHeader from "../../components/ui/PageHeader";
-import Skeleton from "../../components/ui/Skeleton";
-import Tooltip from "../../components/ui/Tooltip";
-import SkillTagEditor, { normalizeSkill } from "../../pages/student/parts/SkillTagEditor";
-import {
-  COMPANY_GOUVERNORATS,
-  COMPANY_WORK_MODES,
-  createOffer,
-  getOffer,
-  updateOffer,
-} from "../../services.company";
+import ErrorBanner from "../ErrorBanner";
+import { createOffer, getOffer, updateOffer } from "../../services.company";
+import { describeCompanyError, useCompany } from "./companyContext";
 
 const EMPTY_FORM = {
   title: "",
   description: "",
-  skills: [],
-  keywords: [],
+  keywords: "",
+  skills: "",
   gouvernorat: "",
   durationWeeks: "12",
-  workMode: "ONSITE",
+  workMode: "",
 };
 
-const WORK_MODE_LABELS = {
-  ONSITE: "Sur site",
-  HYBRID: "Hybride",
-  REMOTE: "Télétravail",
-};
-
-function sameForm(left, right) {
-  return JSON.stringify(left) === JSON.stringify(right);
+function splitList(value) {
+  return value.split(/[,\n;]/).map((part) => part.trim()).filter(Boolean);
 }
 
-function validate(form) {
-  const errors = {};
-  const title = form.title.trim();
-  const description = form.description.trim();
-  if (!title) errors.title = "Le titre est obligatoire.";
-  else if (title.length > 200) errors.title = "Le titre ne peut pas dépasser 200 caractères.";
-  if (!description) errors.description = "La description est obligatoire.";
-  else if (description.length > 5000) errors.description = "La description ne peut pas dépasser 5 000 caractères.";
-  if (!COMPANY_GOUVERNORATS.includes(form.gouvernorat))
-    errors.gouvernorat = "Sélectionnez un gouvernorat.";
-  if (!Number.isInteger(Number(form.durationWeeks)) || Number(form.durationWeeks) < 1)
-    errors.durationWeeks = "La durée doit être un nombre entier d’au moins une semaine.";
-  if (!COMPANY_WORK_MODES.includes(form.workMode))
-    errors.workMode = "Sélectionnez un mode de travail.";
-  if (form.skills.length > 10) errors.skills = "Dix compétences maximum.";
-  if (form.keywords.length > 10) errors.keywords = "Dix mots-clés maximum.";
-  return errors;
+function getFieldErrors(error) {
+  const details = error?.details || {};
+  const result = {};
+  if (typeof details.field === "string") result[details.field] = error.message;
+  if (Array.isArray(details.missing)) {
+    details.missing.forEach((field) => {
+      result[field] = `${field} est obligatoire.`;
+    });
+  }
+  return result;
 }
 
-function Field({ id, label, error, children }) {
-  return (
-    <div className="company-offer-field">
-      <label htmlFor={id}>{label}</label>
-      {children}
-      {error && <p className="company-offer-field-error" role="alert">{error}</p>}
-    </div>
-  );
+function getBannerMessage(error, fieldErrors) {
+  const details = error?.details || {};
+  const extras = [];
+  if (Array.isArray(details.unknown) && details.unknown.length) {
+    extras.push(`Champs non reconnus : ${details.unknown.join(", ")}.`);
+  }
+  if (Object.keys(fieldErrors).length) {
+    extras.push(Object.values(fieldErrors).join(" "));
+  }
+  return extras.join(" ") || describeCompanyError(error);
 }
 
 export default function CompanyOfferForm() {
   const { offerId } = useParams();
+  const editing = Boolean(offerId);
   const navigate = useNavigate();
-  const isEdit = Boolean(offerId);
-  const [form, setForm] = useState(EMPTY_FORM);
-  const [baseForm, setBaseForm] = useState(EMPTY_FORM);
-  const [loading, setLoading] = useState(isEdit);
+  const { refreshOffers } = useCompany();
+  const [values, setValues] = useState(EMPTY_FORM);
+  const [loading, setLoading] = useState(editing);
   const [saving, setSaving] = useState(false);
   const [loadError, setLoadError] = useState(null);
-  const [saveError, setSaveError] = useState(null);
-  const [submitted, setSubmitted] = useState(false);
-  const [confirmLeave, setConfirmLeave] = useState(false);
+  const [error, setError] = useState(null);
+  const [fieldErrors, setFieldErrors] = useState({});
+  const [similar, setSimilar] = useState([]);
+  const title = useMemo(
+    () => (editing ? "Modifier l’offre" : "Créer une offre"),
+    [editing],
+  );
 
-  const dirty = !sameForm(form, baseForm);
-  const errors = useMemo(() => validate(form), [form]);
-  const hasErrors = Object.keys(errors).length > 0;
-  const disabledReason = saving
-    ? "Enregistrement en cours"
-    : isEdit && !dirty
-      ? "Aucune modification à enregistrer"
-      : "";
-
-  const loadOffer = useCallback(async () => {
-    if (!isEdit) {
-      setLoading(false);
-      setLoadError(null);
-      setForm(EMPTY_FORM);
-      setBaseForm(EMPTY_FORM);
-      return;
-    }
+  async function loadOffer() {
+    if (!editing) return;
     setLoading(true);
     setLoadError(null);
     try {
       const offer = await getOffer(offerId);
-      if (!["OPEN", "CLOSED"].includes(offer.status)) {
-        throw {
-          status: 409,
-          code: "CONFLICT",
-          message: "Une offre pourvue ne peut plus être modifiée.",
-          details: {},
-        };
-      }
-      const next = {
+      setValues({
         title: offer.title || "",
         description: offer.description || "",
-        skills: (offer.skills || []).map(normalizeSkill),
-        keywords: (offer.keywords || []).map(normalizeSkill),
+        keywords: (offer.keywords || []).join(", "),
+        skills: (offer.skills || []).join(", "),
         gouvernorat: offer.gouvernorat || "",
-        durationWeeks: String(offer.durationWeeks || 12),
-        workMode: offer.workMode || "ONSITE",
-      };
-      setForm(next);
-      setBaseForm(next);
-    } catch (error) {
-      setLoadError(error);
+        durationWeeks: String(offer.durationWeeks || ""),
+        workMode: offer.workMode || "",
+      });
+    } catch (loadFailure) {
+      setLoadError(loadFailure);
     } finally {
       setLoading(false);
     }
-  }, [isEdit, offerId]);
+  }
 
   useEffect(() => {
-    let active = true;
-    Promise.resolve().then(() => {
-      if (active) loadOffer();
-    });
-    return () => {
-      active = false;
-    };
-  }, [loadOffer]);
+    Promise.resolve().then(loadOffer);
+    // Load only when the target offer changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [offerId]);
 
-  useEffect(() => {
-    if (!dirty) return undefined;
-    const warnBeforeUnload = (event) => {
-      event.preventDefault();
-      event.returnValue = "";
-    };
-    window.addEventListener("beforeunload", warnBeforeUnload);
-    return () => window.removeEventListener("beforeunload", warnBeforeUnload);
-  }, [dirty]);
-
-  function setField(key, value) {
-    setForm((current) => ({ ...current, [key]: value }));
+  function updateField(key, value) {
+    setValues((current) => ({ ...current, [key]: value }));
+    setFieldErrors((current) => ({ ...current, [key]: "" }));
+    setError(null);
   }
 
   async function submit(event) {
-    event?.preventDefault();
-    setSubmitted(true);
-    setSaveError(null);
-    if (hasErrors || (isEdit && !dirty) || saving) return;
+    event.preventDefault();
+    if (saving) return;
+    setError(null);
+    setFieldErrors({});
     const payload = {
-      title: form.title.trim(),
-      description: form.description.trim(),
-      skills: form.skills,
-      keywords: form.keywords,
-      gouvernorat: form.gouvernorat,
-      durationWeeks: Number(form.durationWeeks),
-      // NOT IN API YET: workMode is stored only by the company mock service.
-      workMode: form.workMode,
+      title: values.title.trim(),
+      description: values.description.trim(),
+      keywords: splitList(values.keywords),
+      skills: splitList(values.skills),
+      gouvernorat: values.gouvernorat.trim(),
+      durationWeeks: Number(values.durationWeeks),
+      workMode: values.workMode,
     };
+    const localErrors = {};
+    if (!payload.title || payload.title.length > 200) {
+      localErrors.title = "Saisissez un titre de 1 à 200 caractères.";
+    }
+    if (!payload.description || payload.description.length > 5000) {
+      localErrors.description = "Saisissez une description de 1 à 5 000 caractères.";
+    }
+    if (!payload.gouvernorat || payload.gouvernorat.length > 100 || payload.gouvernorat.includes("#")) {
+      localErrors.gouvernorat = "Saisissez une région valide, sans le caractère #.";
+    }
+    if (!Number.isInteger(payload.durationWeeks) || payload.durationWeeks < 1) {
+      localErrors.durationWeeks = "La durée doit être un nombre entier supérieur ou égal à 1.";
+    }
+    if (payload.skills.length > 30 || payload.skills.some((item) => !item)) {
+      localErrors.skills = "Ajoutez au maximum 30 compétences non vides.";
+    }
+    if (payload.keywords.length > 30 || payload.keywords.some((item) => !item)) {
+      localErrors.keywords = "Ajoutez au maximum 30 mots-clés non vides.";
+    }
+    if (Object.keys(localErrors).length) {
+      setFieldErrors(localErrors);
+      return;
+    }
     setSaving(true);
     try {
-      if (isEdit) {
-        const updated = await updateOffer(offerId, payload);
-        navigate(`/company/offres/${updated.offerId}`, {
-          replace: true,
-          state: { toast: "Offre modifiée." },
-        });
-      } else {
-        const created = await createOffer(payload);
-        navigate(`/company/offres/${created.offerId}`, {
-          replace: true,
-          state: { toast: "Offre publiée." },
-        });
-      }
-    } catch (error) {
-      setSaveError(error);
+      const saved = editing
+        ? await updateOffer(offerId, payload)
+        : await createOffer(payload);
+      setSimilar(saved.similar || []);
+      await refreshOffers().catch(() => {});
+      navigate(`/company/offres/${saved.offerId}`, {
+        state: { similar: saved.similar || [] },
+      });
+    } catch (saveError) {
+      setFieldErrors(getFieldErrors(saveError));
+      setError(saveError);
     } finally {
       setSaving(false);
     }
   }
 
-  function requestBack() {
-    if (dirty) setConfirmLeave(true);
-    else navigate(isEdit ? `/company/offres/${offerId}` : "/company/offres");
-  }
-
   if (loading) {
     return (
-      <section className="company-offer-form-page" aria-busy="true">
-        <PageHeader eyebrow="Espace entreprise" title={isEdit ? "Modifier une offre" : "Nouvelle offre"} />
-        <Skeleton className="company-form-loading" />
-        <Skeleton className="company-form-loading" />
-        <Skeleton className="company-form-loading" />
-      </section>
+      <div className="company-panel company-form-loading" aria-label="Chargement de l’offre">
+        <div className="company-skeleton-row" />
+        <div className="company-skeleton-row" />
+        <div className="company-skeleton-row" />
+      </div>
     );
   }
 
   if (loadError) {
     return (
-      <section className="company-offer-form-page">
-        <PageHeader eyebrow="Espace entreprise" title={isEdit ? "Modifier une offre" : "Nouvelle offre"} />
-        <ErrorBanner
-          title={loadError.status === 403 ? "Accès refusé" : loadError.status === 404 ? "Offre introuvable" : "Modification impossible"}
-          message={loadError.message || "Veuillez réessayer."}
-          onRetry={loadOffer}
-        />
-        <Link className="company-small-link" to="/company/offres">Retour à mes offres</Link>
-      </section>
+      <div className="company-state-panel">
+        <strong>{loadError.status === 404 ? "Offre introuvable" : "Impossible de charger l’offre"}</strong>
+        <p>{describeCompanyError(loadError)}</p>
+        <button type="button" className="company-button" onClick={loadOffer}>Réessayer</button>
+      </div>
     );
   }
 
   return (
-    <section className="company-offer-form-page">
-      <button className="company-back-button" type="button" onClick={requestBack}>
-        <ArrowLeft size={16} aria-hidden="true" />
-        {isEdit ? "Retour au détail" : "Retour à mes offres"}
-      </button>
-      <PageHeader
-        eyebrow="Espace entreprise"
-        title={isEdit ? "Modifier une offre" : "Nouvelle offre"}
-        subtitle={isEdit ? "Mettez à jour les informations de votre offre." : "Présentez une opportunité de stage aux étudiants."}
-      />
-
-      {saveError && (
-        <ErrorBanner
-          title="Enregistrement impossible"
-          message={saveError.message || "Veuillez réessayer."}
-          onRetry={() => submit()}
-        />
-      )}
-
-      <form className="company-offer-form" onSubmit={submit} noValidate>
-        <Field id="offer-title" label="Titre de l’offre" error={submitted ? errors.title : ""}>
+    <div className="company-page company-form-page">
+      <Link to={editing ? `/company/offres/${offerId}` : "/company/offres"} className="company-back-link">
+        <ArrowLeft size={16} /> {editing ? "Retour à l’offre" : "Retour aux offres"}
+      </Link>
+      <div className="company-page-heading">
+        <div>
+          <p className="company-eyebrow">OFFRES</p>
+          <div className="company-page-title">{title}</div>
+          <p className="company-muted">Les champs marqués d’un astérisque sont obligatoires.</p>
+        </div>
+      </div>
+      <form className="company-panel company-offer-form" onSubmit={submit} noValidate>
+        {error && (
+          <div>
+            <ErrorBanner
+              title={error.status === 400 ? "Informations à corriger" : "Enregistrement impossible"}
+              message={getBannerMessage(error, fieldErrors)}
+              onClose={() => setError(null)}
+            />
+            <button type="button" className="company-button company-button-secondary company-retry-button" onClick={submit}>
+              Réessayer
+            </button>
+          </div>
+        )}
+        {similar.length > 0 && (
+          <div className="company-similar-banner" role="status">
+            <strong>Des sujets similaires ont été repérés.</strong>
+            <span>Vous pouvez tout de même publier cette offre.</span>
+          </div>
+        )}
+        <div className="company-field">
+          <label htmlFor="offer-title">Titre de l’offre <span>*</span></label>
           <input
             id="offer-title"
-            className="company-form-control"
-            value={form.title}
+            value={values.title}
             maxLength={200}
-            aria-invalid={submitted && Boolean(errors.title)}
-            onChange={(event) => setField("title", event.target.value)}
+            aria-invalid={Boolean(fieldErrors.title)}
+            onChange={(event) => updateField("title", event.target.value)}
           />
-          <span className="company-field-counter">{form.title.length} / 200</span>
-        </Field>
-
-        <Field id="offer-description" label="Description" error={submitted ? errors.description : ""}>
+          {fieldErrors.title && <p className="company-field-error">{fieldErrors.title}</p>}
+        </div>
+        <div className="company-field">
+          <label htmlFor="offer-description">Description <span>*</span></label>
           <textarea
             id="offer-description"
-            className="company-form-control company-form-textarea"
-            value={form.description}
+            value={values.description}
             maxLength={5000}
             rows={7}
-            aria-invalid={submitted && Boolean(errors.description)}
-            onChange={(event) => setField("description", event.target.value)}
+            aria-invalid={Boolean(fieldErrors.description)}
+            onChange={(event) => updateField("description", event.target.value)}
           />
-          <span className="company-field-counter">{form.description.length} / 5 000</span>
-        </Field>
-
-        <Field id="offer-skills" label="Compétences demandées" error={submitted ? errors.skills : ""}>
-          <SkillTagEditor
-            inputId="offer-skills"
-            values={form.skills}
-            onChange={(skills) => setField("skills", skills)}
-            max={10}
-            maxLabel="compétences"
-            suggestions={["react", "python", "sql", "docker", "linux", "java"]}
-          />
-        </Field>
-
-        <Field id="offer-keywords" label="Mots-clés" error={submitted ? errors.keywords : ""}>
-          <SkillTagEditor
-            inputId="offer-keywords"
-            values={form.keywords}
-            onChange={(keywords) => setField("keywords", keywords)}
-            max={10}
-            maxLabel="mots-clés"
-            suggestions={["stage", "web", "data", "cloud", "sécurité"]}
-          />
-        </Field>
-
-        <div className="company-form-two-columns">
-          <Field id="offer-gouvernorat" label="Gouvernorat" error={submitted ? errors.gouvernorat : ""}>
-            <select
-              id="offer-gouvernorat"
-              className="company-form-control"
-              value={form.gouvernorat}
-              aria-invalid={submitted && Boolean(errors.gouvernorat)}
-              onChange={(event) => setField("gouvernorat", event.target.value)}
-            >
-              <option value="">Sélectionner un gouvernorat</option>
-              {COMPANY_GOUVERNORATS.map((gouvernorat) => (
-                <option key={gouvernorat} value={gouvernorat}>{gouvernorat}</option>
-              ))}
-            </select>
-          </Field>
-
-          <Field id="offer-duration" label="Durée du stage (semaines)" error={submitted ? errors.durationWeeks : ""}>
+          {fieldErrors.description && <p className="company-field-error">{fieldErrors.description}</p>}
+        </div>
+        <div className="company-field-grid">
+          <div className="company-field">
+            <label htmlFor="offer-location">Gouvernorat <span>*</span></label>
+            <input
+              id="offer-location"
+              value={values.gouvernorat}
+              maxLength={100}
+              aria-invalid={Boolean(fieldErrors.gouvernorat)}
+              onChange={(event) => updateField("gouvernorat", event.target.value)}
+            />
+            {fieldErrors.gouvernorat && <p className="company-field-error">{fieldErrors.gouvernorat}</p>}
+          </div>
+          <div className="company-field">
+            <label htmlFor="offer-duration">Durée (semaines) <span>*</span></label>
             <input
               id="offer-duration"
-              className="company-form-control"
               type="number"
               min="1"
               step="1"
-              value={form.durationWeeks}
-              aria-invalid={submitted && Boolean(errors.durationWeeks)}
-              onChange={(event) => setField("durationWeeks", event.target.value)}
+              value={values.durationWeeks}
+              aria-invalid={Boolean(fieldErrors.durationWeeks)}
+              onChange={(event) => updateField("durationWeeks", event.target.value)}
             />
-            <div className="company-duration-presets" aria-label="Durées suggérées">
-              {[12, 16, 20, 24].map((weeks) => (
-                <button
-                  type="button"
-                  className={Number(form.durationWeeks) === weeks ? "selected" : ""}
-                  key={weeks}
-                  onClick={() => setField("durationWeeks", String(weeks))}
-                >
-                  {weeks} semaines
-                </button>
-              ))}
-            </div>
-          </Field>
+            {fieldErrors.durationWeeks && <p className="company-field-error">{fieldErrors.durationWeeks}</p>}
+          </div>
         </div>
-
-        <Field id="offer-work-mode" label="Mode de travail" error={submitted ? errors.workMode : ""}>
+        <div className="company-field-grid">
+          <div className="company-field">
+            <label htmlFor="offer-skills">Compétences</label>
+            <input
+              id="offer-skills"
+              value={values.skills}
+              aria-invalid={Boolean(fieldErrors.skills)}
+              placeholder="Ex. React, conception, analyse"
+              onChange={(event) => updateField("skills", event.target.value)}
+            />
+            <small>Séparez les compétences par une virgule.</small>
+            {fieldErrors.skills && <p className="company-field-error">{fieldErrors.skills}</p>}
+          </div>
+          <div className="company-field">
+            <label htmlFor="offer-keywords">Mots-clés</label>
+            <input
+              id="offer-keywords"
+              value={values.keywords}
+              aria-invalid={Boolean(fieldErrors.keywords)}
+              placeholder="Ex. développement, web"
+              onChange={(event) => updateField("keywords", event.target.value)}
+            />
+            <small>Séparez les mots-clés par une virgule.</small>
+            {fieldErrors.keywords && <p className="company-field-error">{fieldErrors.keywords}</p>}
+          </div>
+        </div>
+        <div className="company-field company-work-mode">
+          <label htmlFor="offer-work-mode">Mode de travail</label>
           <select
             id="offer-work-mode"
-            className="company-form-control"
-            value={form.workMode}
-            aria-invalid={submitted && Boolean(errors.workMode)}
-            onChange={(event) => setField("workMode", event.target.value)}
+            value={values.workMode}
+            onChange={(event) => updateField("workMode", event.target.value)}
           >
-            {COMPANY_WORK_MODES.map((mode) => (
-              <option value={mode} key={mode}>{WORK_MODE_LABELS[mode]}</option>
-            ))}
+            <option value="">À préciser</option>
+            <option value="Sur site">Sur site</option>
+            <option value="Hybride">Hybride</option>
+            <option value="À distance">À distance</option>
           </select>
-        </Field>
-
-        <div className="company-offer-form-actions">
-          <button className="company-secondary-button" type="button" onClick={requestBack}>
+          <small>Enregistré uniquement sur cet appareil pour le moment</small>
+        </div>
+        <div className="company-form-footer">
+          <Link className="company-button company-button-secondary" to={editing ? `/company/offres/${offerId}` : "/company/offres"}>
             Annuler
+          </Link>
+          <button type="submit" className="company-button" disabled={saving} title={saving ? "Enregistrement en cours" : undefined}>
+            {saving ? <LoaderCircle className="spinner" size={17} /> : <Save size={17} />}
+            {saving ? "Enregistrement…" : editing ? "Enregistrer les modifications" : "Publier l’offre"}
           </button>
-          {disabledReason ? (
-            <Tooltip content={disabledReason}>
-              <span>
-                <button className="company-primary-button company-button-disabled" type="submit" disabled>
-                  {saving ? "Enregistrement…" : "Enregistrer les modifications"}
-                </button>
-              </span>
-            </Tooltip>
-          ) : (
-            <button className="company-primary-button" type="submit">
-              {isEdit ? "Enregistrer les modifications" : "Publier l’offre"}
-            </button>
-          )}
         </div>
       </form>
-
-      {confirmLeave && (
-        <ConfirmDialog
-          open
-          title="Quitter sans enregistrer ?"
-          body="Vos modifications non enregistrées seront perdues."
-          confirmLabel="Quitter"
-          onCancel={() => setConfirmLeave(false)}
-          onConfirm={() => navigate(isEdit ? `/company/offres/${offerId}` : "/company/offres")}
-        />
-      )}
-    </section>
+    </div>
   );
 }

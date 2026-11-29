@@ -1,739 +1,331 @@
-import { useEffect, useMemo, useState } from "react";
-import { Link, useSearchParams } from "react-router-dom";
-import { CalendarDays, MapPin, Search } from "lucide-react";
-import ErrorBanner from "../../components/ErrorBanner";
-import ConfirmDialog from "../../components/ui/ConfirmDialog";
-import EmptyState from "../../components/ui/EmptyState";
-import PageHeader from "../../components/ui/PageHeader";
-import Skeleton from "../../components/ui/Skeleton";
-import StatusBadge from "../../components/ui/StatusBadge";
-import Toast from "../../components/ui/Toast";
-import Tooltip from "../../components/ui/Tooltip";
 import {
-  actOnApplication,
-  getOfferApplicationStatusCounts,
-  listMyOffers,
-  listOfferApplications,
-  updateOffer,
-} from "../../services.company";
+  Check,
+  Clock3,
+  FileText,
+  LoaderCircle,
+  RefreshCw,
+  X,
+} from "lucide-react";
+import { useEffect, useState } from "react";
+import { useSearchParams } from "react-router-dom";
+import ErrorBanner from "../ErrorBanner";
+import { describeCompanyError, useCompany } from "./companyContext";
 
-const APPLICATION_STATUSES = [
-  "PENDING",
-  "VIEWED",
-  "IN_PROGRESS",
-  "ACCEPTED",
-  "REJECTED",
-  "CONFIRMED",
-  "DECLINED",
-  "WITHDRAWN",
-];
-const FILTERS = [
-  { value: "ALL", label: "Toutes", statuses: APPLICATION_STATUSES },
-  { value: "PROCESSING", label: "À traiter", statuses: ["PENDING", "VIEWED"] },
-  { value: "IN_PROGRESS", label: "En cours", statuses: ["IN_PROGRESS"] },
-  { value: "ACCEPTED", label: "Acceptées", statuses: ["ACCEPTED"] },
-  {
-    value: "COMPLETED",
-    label: "Terminées",
-    statuses: ["REJECTED", "DECLINED", "WITHDRAWN", "CONFIRMED"],
-  },
-];
-const PROGRESS_STEPS = [
-  { status: "PENDING", label: "Envoyée" },
-  { status: "VIEWED", label: "Vue" },
-  { status: "IN_PROGRESS", label: "En cours" },
-  { status: "ACCEPTED", label: "Acceptée" },
-  { status: "CONFIRMED", label: "Confirmée" },
-];
-const PROGRESS_INDEX = {
-  PENDING: 0,
-  VIEWED: 1,
-  IN_PROGRESS: 2,
-  ACCEPTED: 3,
-  CONFIRMED: 4,
-  REJECTED: 0,
-  DECLINED: 3,
-  WITHDRAWN: 0,
+const APPLICATION_LABELS = {
+  PENDING: ["En attente", "company-status-pending"],
+  VIEWED: ["Vue", "company-status-viewed"],
+  IN_PROGRESS: ["En cours", "company-status-progress"],
+  ACCEPTED: ["Acceptée", "company-status-accepted"],
+  REJECTED: ["Refusée", "company-status-rejected"],
+  CONFIRMED: ["Confirmée", "company-status-accepted"],
+  DECLINED: ["Déclinée", "company-status-closed"],
+  WITHDRAWN: ["Retirée", "company-status-closed"],
 };
 
-function initials(name = "") {
-  return name
-    .split(/\s+/)
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((part) => part[0])
-    .join("")
-    .toLocaleUpperCase("fr");
+const ACTION_LABELS = {
+  in_progress: "Passer en cours",
+  accept: "Accepter",
+  reject: "Refuser",
+};
+
+function actionsFor(status) {
+  if (status === "PENDING") return ["accept", "reject"];
+  if (status === "VIEWED") return ["in_progress", "accept", "reject"];
+  if (status === "IN_PROGRESS") return ["accept", "reject"];
+  if (status === "ACCEPTED") return ["reject"];
+  return [];
 }
 
-function formatDate(value) {
-  const date = new Date(value);
-  return Number.isNaN(date.getTime())
-    ? "—"
-    : new Intl.DateTimeFormat("fr-FR", {
-        day: "numeric",
-        month: "long",
-        year: "numeric",
-      }).format(date);
+function needsAttention(status) {
+  return ["PENDING", "VIEWED", "IN_PROGRESS"].includes(status);
 }
 
-function normalizedSkill(value) {
-  return String(value)
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .trim()
-    .toLocaleLowerCase("fr");
+function StatusBadge({ status }) {
+  const [label, className] = APPLICATION_LABELS[status] || [status, ""];
+  return <span className={`company-status ${className}`}>{label}</span>;
 }
 
-function ApplicationSkeleton() {
+function SkeletonList() {
   return (
-    <div className="company-applicant-skeleton" aria-busy="true">
-      {Array.from({ length: 3 }, (_, index) => (
-        <article className="company-applicant-skeleton-card" key={index}>
-          <Skeleton className="company-applicant-skeleton-avatar" />
-          <span>
-            <Skeleton className="company-applicant-skeleton-title" />
-            <Skeleton className="company-applicant-skeleton-detail" />
-            <Skeleton className="company-applicant-skeleton-skills" />
-          </span>
-          <Skeleton className="company-applicant-skeleton-status" />
-        </article>
-      ))}
+    <div className="company-applicant-skeleton" aria-label="Chargement des candidatures">
+      {[0, 1, 2].map((item) => <div className="company-skeleton-row" key={item} />)}
     </div>
   );
 }
 
 export default function CompanyApplications() {
   const [searchParams, setSearchParams] = useSearchParams();
-  const requestedOfferId = searchParams.get("offer");
-  const [offers, setOffers] = useState([]);
-  const [offersLoading, setOffersLoading] = useState(true);
-  const [offersLoaded, setOffersLoaded] = useState(false);
-  const [offersRetry, setOffersRetry] = useState(0);
-  const [applicationsRetry, setApplicationsRetry] = useState(0);
-  const [applications, setApplications] = useState([]);
-  const [applicationsLoading, setApplicationsLoading] = useState(false);
-  const [error, setError] = useState(null);
-  const [filter, setFilter] = useState("ALL");
-  const [search, setSearch] = useState("");
-  const [dialog, setDialog] = useState(null);
-  const [busy, setBusy] = useState(false);
-  const [offerBusy, setOfferBusy] = useState(false);
-  const [toast, setToast] = useState("");
-
-  useEffect(() => {
-    document.title = "Candidatures · PFE Connect";
-  }, []);
-
-  useEffect(() => {
-    let active = true;
-    Promise.resolve()
-      .then(() => {
-        if (active) setOffersLoading(true);
-        return listMyOffers({ limit: 100 });
-      })
-      .then(({ items }) => {
-        if (!active) return;
-        setOffers(items);
-        setOffersLoaded(true);
-        setError(null);
-      })
-      .catch((loadError) => {
-        if (active) setError(loadError);
-      })
-      .finally(() => {
-        if (active) setOffersLoading(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [offersRetry]);
-
-  const defaultOffer =
-    offers.find(
-      (offer) => getOfferApplicationStatusCounts(offer.offerId).total > 0,
-    ) || offers[0];
-  const requestedOfferExists = offers.some(
-    (offer) => offer.offerId === requestedOfferId,
-  );
-  const selectedOfferId = requestedOfferExists
-    ? requestedOfferId
-    : defaultOffer?.offerId || "";
-
-  useEffect(() => {
-    if (!offersLoaded) return;
-    if (selectedOfferId !== requestedOfferId) {
-      setSearchParams(
-        (previous) => {
-          const next = new URLSearchParams(previous);
-          if (selectedOfferId) next.set("offer", selectedOfferId);
-          else next.delete("offer");
-          return next;
-        },
-        { replace: true },
-      );
-    }
-  }, [
+  const selectedOfferId = searchParams.get("offer") || "";
+  const {
     offers,
-    offersLoaded,
-    requestedOfferId,
-    selectedOfferId,
-    setSearchParams,
-  ]);
+    offersLoading,
+    offersError,
+    refreshOffers,
+    applicationCache,
+    applicationLoads,
+    loadApplications,
+    performApplicationAction,
+  } = useCompany();
+  const [loadFailure, setLoadFailure] = useState(null);
+  const [actionError, setActionError] = useState(null);
+  const [pendingAction, setPendingAction] = useState(null);
+  const [acting, setActing] = useState(false);
 
   useEffect(() => {
-    let active = true;
-    if (!selectedOfferId) {
-      Promise.resolve().then(() => {
-        if (active) {
-          setApplications([]);
-          setApplicationsLoading(false);
-        }
-      });
-      return () => {
-        active = false;
-      };
+    if (selectedOfferId) {
+      Promise.resolve()
+        .then(() => loadApplications(selectedOfferId))
+        .catch((error) => setLoadFailure({ offerId: selectedOfferId, error }));
     }
+  }, [selectedOfferId, loadApplications]);
 
-    Promise.resolve()
-      .then(async () => {
-        if (active) {
-          setApplications([]);
-          setApplicationsLoading(true);
-        }
-        const allApplications = [];
-        let cursor = null;
-        do {
-          const page = await listOfferApplications(selectedOfferId, {
-            limit: 100,
-            cursor,
-          });
-          allApplications.push(...page.items);
-          cursor = page.nextCursor;
-        } while (cursor);
-        if (active) setApplications(allApplications);
-      })
-      .catch((loadError) => {
-        if (active) setError(loadError);
-      })
-      .finally(() => {
-        if (active) setApplicationsLoading(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [applicationsRetry, selectedOfferId]);
-
-  const selectedOffer = offers.find(
-    (offer) => offer.offerId === selectedOfferId,
-  );
-  const counts = useMemo(() => {
-    const result = Object.fromEntries(
-      APPLICATION_STATUSES.map((status) => [status, 0]),
-    );
-    for (const application of applications) {
-      result[application.status] += 1;
-    }
-    return { ...result, total: applications.length };
-  }, [applications]);
-
-  const visibleApplications = useMemo(() => {
-    const selectedFilter = FILTERS.find((item) => item.value === filter);
-    const query = search.trim().toLocaleLowerCase("fr");
-    return applications.filter(
-      (application) =>
-        selectedFilter.statuses.includes(application.status) &&
-        application.studentName.toLocaleLowerCase("fr").includes(query),
-    );
-  }, [applications, filter, search]);
+  const selectedOffer = offers.find((offer) => offer.offerId === selectedOfferId);
+  const selectedCache = applicationCache[selectedOfferId];
+  const isLoading = Boolean(selectedOfferId && applicationLoads[selectedOfferId]);
+  const loadError =
+    loadFailure?.offerId === selectedOfferId ? loadFailure.error : null;
 
   function selectOffer(offerId) {
-    setFilter("ALL");
-    setSearch("");
-    setError(null);
-    setSearchParams((previous) => {
-      const next = new URLSearchParams(previous);
-      next.set("offer", offerId);
-      return next;
-    });
+    setActionError(null);
+    setLoadFailure(null);
+    setPendingAction(null);
+    setSearchParams(offerId ? { offer: offerId } : {});
   }
 
-  function retry() {
-    setError(null);
-    setOffersRetry((value) => value + 1);
-    setApplicationsRetry((value) => value + 1);
-  }
-
-  async function runAction(application, action) {
-    if (busy) return;
-    setBusy(true);
+  async function reloadSelected() {
+    if (!selectedOfferId) return;
+    setLoadFailure(null);
     try {
-      await actOnApplication(
-        application.offerId,
-        application.studentId,
-        action,
-      );
-      setError(null);
-      setDialog(null);
-      setToast(
-        action === "in_progress"
-          ? "La candidature est passée en cours."
-          : action === "accept"
-            ? "La candidature a été acceptée."
-            : "La candidature a été refusée.",
-      );
-      setApplicationsRetry((value) => value + 1);
-    } catch (actionError) {
-      setDialog(null);
-      setError(actionError);
-      if (actionError.status === 409) {
-        setApplicationsRetry((value) => value + 1);
-      }
-    } finally {
-      setBusy(false);
+      await loadApplications(selectedOfferId, { refresh: true });
+    } catch (error) {
+      setLoadFailure({ offerId: selectedOfferId, error });
     }
   }
 
-  async function markOfferFilled() {
-    if (!selectedOffer || offerBusy) return;
-    setOfferBusy(true);
+  async function confirmAction() {
+    if (!pendingAction || !selectedOfferId || acting) return;
+    const { studentId, action } = pendingAction;
+    setActing(true);
+    setActionError(null);
     try {
-      const updatedOffer = await updateOffer(selectedOffer.offerId, {
-        status: "FILLED",
-      });
-      setOffers((current) =>
-        current.map((offer) =>
-          offer.offerId === updatedOffer.offerId ? updatedOffer : offer,
-        ),
-      );
-      setToast("L’offre a été marquée comme pourvue.");
-    } catch (updateError) {
-      setError(updateError);
-      if (updateError.status === 409) {
-        setOffersRetry((value) => value + 1);
+      await performApplicationAction(selectedOfferId, studentId, action);
+      setPendingAction(null);
+    } catch (error) {
+      setActionError(error);
+      if (error.status === 409) {
+        try {
+          await loadApplications(selectedOfferId, { refresh: true });
+        } catch (reloadError) {
+          setLoadFailure({ offerId: selectedOfferId, error: reloadError });
+        }
       }
     } finally {
-      setOfferBusy(false);
+      setActing(false);
     }
   }
-
-  const confirmedApplication = applications.some(
-    (application) => application.status === "CONFIRMED",
-  );
-  const showOfferSuggestion =
-    selectedOffer?.status === "OPEN" && confirmedApplication;
 
   return (
-    <section className="company-applications-page">
-      <PageHeader
-        eyebrow="Espace entreprise"
-        title="Candidatures"
-        subtitle="Examinez les profils et suivez chaque étape de recrutement."
-      />
-
-      {error && (
-        <ErrorBanner
-          title="Impossible de charger ou modifier les candidatures"
-          message={error.message || "Veuillez réessayer."}
-          onRetry={retry}
-        />
-      )}
-
+    <div className="company-page company-applications-page">
+      <div className="company-page-heading">
+        <div>
+          <p className="company-eyebrow">RECRUTEMENT</p>
+          <div className="company-page-title">Candidatures</div>
+          <p className="company-muted">Sélectionnez une offre pour consulter les candidatures reçues.</p>
+        </div>
+        {selectedOfferId && (
+          <button
+            type="button"
+            className="company-button company-button-secondary"
+            onClick={reloadSelected}
+            disabled={isLoading}
+            title={isLoading ? "Actualisation en cours" : undefined}
+          >
+            {isLoading ? <LoaderCircle className="spinner" size={16} /> : <RefreshCw size={16} />}
+            Actualiser
+          </button>
+        )}
+      </div>
       <div className="company-applications-layout">
-        <aside className="company-applications-offers">
-          <h2>Mes offres</h2>
+        <aside className="company-panel company-offer-selector">
+          <div className="company-selector-heading">
+            <div className="company-section-title">Mes offres</div>
+            <span>{offersLoading ? "…" : offers.length}</span>
+          </div>
           {offersLoading ? (
-            <div className="company-applications-offer-skeletons" aria-busy="true">
-              {Array.from({ length: 4 }, (_, index) => (
-                <Skeleton className="company-applications-offer-skeleton" key={index} />
-              ))}
-            </div>
-          ) : offers.length ? (
-            <ul className="company-applications-offer-list">
-              {offers.map((offer) => {
-                const offerCounts = getOfferApplicationStatusCounts(
-                  offer.offerId,
-                );
-                return (
-                  <li key={offer.offerId}>
-                    <button
-                      type="button"
-                      className={
-                        offer.offerId === selectedOfferId
-                          ? "company-applications-offer selected"
-                          : "company-applications-offer"
-                      }
-                      aria-pressed={offer.offerId === selectedOfferId}
-                      onClick={() => selectOffer(offer.offerId)}
-                    >
-                      <strong>{offer.title}</strong>
-                      <span>
-                        {offerCounts.total}{" "}
-                        {offerCounts.total > 1
-                          ? "candidatures"
-                          : "candidature"}
-                      </span>
-                      <small>
-                        {offerCounts.PENDING + offerCounts.VIEWED} à traiter
-                      </small>
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
-          ) : (
-            <EmptyState
-              title="Aucune offre publiée"
-              message="Publiez une offre pour recevoir des candidatures."
-              actionLabel="Publier une offre"
-              actionTo="/company/offres/nouvelle"
-            />
-          )}
-        </aside>
-
-        <div className="company-applications-results">
-          {selectedOffer && (
-            <div className="company-applications-selected-offer">
-              <div>
-                <p>Offre sélectionnée</p>
-                <h2>{selectedOffer.title}</h2>
-              </div>
-              <Link
-                className="company-small-link"
-                to={`/company/offres/${selectedOffer.offerId}`}
-              >
-                Voir l’offre
-              </Link>
-            </div>
-          )}
-
-          {showOfferSuggestion && (
-            <div className="company-application-filled-suggestion">
-              <p>
-                Un étudiant a confirmé son stage : marquer l’offre comme
-                pourvue ?
-              </p>
-              <button
-                className="company-secondary-button"
-                type="button"
-                disabled={offerBusy}
-                title={offerBusy ? "Une action est en cours." : undefined}
-                onClick={markOfferFilled}
-              >
-                {offerBusy ? "Mise à jour…" : "Marquer comme pourvue"}
+            <SkeletonList />
+          ) : offersError ? (
+            <div className="company-selector-empty">
+              <span>Impossible de charger les offres.</span>
+              <button type="button" className="company-text-link" onClick={() => refreshOffers().catch(() => {})}>
+                Réessayer
               </button>
             </div>
-          )}
-
-          <div className="company-applications-filters">
-            <div
-              className="company-applications-tabs"
-              role="tablist"
-              aria-label="Filtrer les candidatures par statut"
-            >
-              {FILTERS.map((item) => {
-                const count = item.statuses.reduce(
-                  (total, status) => total + counts[status],
-                  0,
-                );
+          ) : offers.length === 0 ? (
+            <div className="company-selector-empty">Aucune offre disponible.</div>
+          ) : (
+            <div className="company-selector-list">
+              {offers.map((offer) => {
+                const cached = applicationCache[offer.offerId];
+                const toProcess = cached?.items.filter((item) => needsAttention(item.status)).length;
+                const [label, statusClass] = {
+                  OPEN: ["Ouverte", "company-status-open"],
+                  CLOSED: ["Clôturée", "company-status-closed"],
+                  FILLED: ["Pourvue", "company-status-filled"],
+                }[offer.status] || [offer.status, ""];
                 return (
                   <button
-                    key={item.value}
+                    className={`company-selector-item${selectedOfferId === offer.offerId ? " is-selected" : ""}`}
                     type="button"
-                    role="tab"
-                    aria-selected={filter === item.value}
-                    className={filter === item.value ? "active" : ""}
-                    onClick={() => setFilter(item.value)}
+                    key={offer.offerId}
+                    onClick={() => selectOffer(offer.offerId)}
                   >
-                    {item.label}
-                    <span>{count}</span>
+                    <span className="company-selector-title">{offer.title}</span>
+                    <span className="company-selector-meta">
+                      <span className={`company-status ${statusClass}`}>{label}</span>
+                      {cached && (
+                        <span className="company-selector-count">
+                          {cached.items.length} candidature{cached.items.length === 1 ? "" : "s"} · {toProcess} à traiter
+                        </span>
+                      )}
+                    </span>
                   </button>
                 );
               })}
             </div>
-            <label className="company-applications-search">
-              <Search size={16} aria-hidden="true" />
-              <span className="sr-only">Rechercher par nom d’étudiant</span>
-              <input
-                type="search"
-                placeholder="Rechercher un étudiant"
-                value={search}
-                onChange={(event) => setSearch(event.target.value)}
-              />
-            </label>
-          </div>
+          )}
+        </aside>
 
-          {offersLoading || applicationsLoading ? (
-            <ApplicationSkeleton />
-          ) : !selectedOffer ? (
-            <EmptyState
-              title="Aucune offre à consulter"
-              message="Publiez une offre pour commencer à recevoir des candidatures."
-              actionLabel="Publier une offre"
-              actionTo="/company/offres/nouvelle"
-            />
-          ) : visibleApplications.length ? (
-            <div className="company-applicant-list" role="tabpanel">
-              {visibleApplications.map((application) => {
-                const requiredSkills = selectedOffer.skills || [];
-                const matchingSkills = application.skills.filter((skill) =>
-                  requiredSkills.some(
-                    (required) =>
-                      normalizedSkill(required) === normalizedSkill(skill),
-                  ),
-                );
-                const progressIndex =
-                  PROGRESS_INDEX[application.status] ?? -1;
-                const isRejected = application.status === "REJECTED";
-                return (
-                  <article
-                    className="company-applicant-card"
-                    key={`${application.offerId}-${application.studentId}`}
-                  >
-                    <div className="company-applicant-heading">
-                      <span className="company-applicant-avatar" aria-hidden="true">
-                        {initials(application.studentName)}
-                      </span>
-                      <div className="company-applicant-name">
-                        <h3>{application.studentName}</h3>
-                        <p>
-                          {application.specialty}
-                          {application.institution
-                            ? ` · ${application.institution}`
-                            : ""}
-                        </p>
-                      </div>
-                      <StatusBadge status={application.status} />
-                    </div>
-
-                    <div className="company-applicant-meta">
-                      {application.gouvernorat && (
-                        <span>
-                          <MapPin size={14} aria-hidden="true" />
-                          {application.gouvernorat}
-                        </span>
-                      )}
-                      <span>
-                        <CalendarDays size={14} aria-hidden="true" />
-                        Candidature envoyée le {formatDate(application.createdAt)}
-                      </span>
-                    </div>
-
-                    <div className="company-applicant-skills">
-                      <strong>Compétences</strong>
-                      <div>
-                        {application.skills.length ? (
-                          application.skills.map((skill) => {
-                            const matched = matchingSkills.some(
-                              (item) =>
-                                normalizedSkill(item) === normalizedSkill(skill),
-                            );
-                            return (
-                              <span
-                                className={matched ? "matched" : ""}
-                                key={skill}
-                              >
-                                {skill}
-                              </span>
-                            );
-                          })
-                        ) : (
-                          <span>Aucune compétence renseignée</span>
-                        )}
-                      </div>
-                      <p>
-                        {matchingSkills.length} compétence
-                        {matchingSkills.length > 1 ? "s" : ""} sur{" "}
-                        {requiredSkills.length}{" "}
-                        {matchingSkills.length > 1
-                          ? "correspondent"
-                          : "correspond"}
-                      </p>
-                    </div>
-
-                    <div
-                      className={`company-application-progress${isRejected ? " rejected" : ""}`}
-                      role="img"
-                      aria-label={`Progression : ${application.status}`}
-                    >
-                      {PROGRESS_STEPS.map((step, index) => (
-                        <span
-                          className={[
-                            "company-application-progress-step",
-                            progressIndex >= index &&
-                            (!isRejected || index === 0)
-                              ? "reached"
-                              : "",
-                            application.status === step.status ? "current" : "",
-                          ]
-                            .filter(Boolean)
-                            .join(" ")}
-                          key={step.status}
-                        >
-                          <i aria-hidden="true" />
-                          <small>{step.label}</small>
-                        </span>
-                      ))}
-                    </div>
-
-                    <div className="company-applicant-actions">
-                      <Tooltip content="CV non disponible">
-                        <span>
-                          <button
-                            className="company-button-disabled"
-                            type="button"
-                            disabled={!application.cvAvailable}
-                            title={!application.cvAvailable ? "CV non disponible" : undefined}
-                          >
-                            CV
-                          </button>
-                        </span>
-                      </Tooltip>
-
-                      {["PENDING", "VIEWED"].includes(application.status) && (
-                        <>
-                          <button
-                            className="company-secondary-button"
-                            type="button"
-                            disabled={busy}
-                            title={busy ? "Une action est en cours." : undefined}
-                            onClick={() =>
-                              runAction(application, "in_progress")
-                            }
-                          >
-                            Passer en cours
-                          </button>
-                          <button
-                            className="company-primary-button"
-                            type="button"
-                            disabled={busy}
-                            title={busy ? "Une action est en cours." : undefined}
-                            onClick={() =>
-                              setDialog({ application, action: "accept" })
-                            }
-                          >
-                            Accepter
-                          </button>
-                          <button
-                            className="company-danger-button"
-                            type="button"
-                            disabled={busy}
-                            title={busy ? "Une action est en cours." : undefined}
-                            onClick={() =>
-                              setDialog({ application, action: "reject" })
-                            }
-                          >
-                            Refuser
-                          </button>
-                        </>
-                      )}
-                      {application.status === "IN_PROGRESS" && (
-                        <>
-                          <button
-                            className="company-primary-button"
-                            type="button"
-                            disabled={busy}
-                            title={busy ? "Une action est en cours." : undefined}
-                            onClick={() =>
-                              setDialog({ application, action: "accept" })
-                            }
-                          >
-                            Accepter
-                          </button>
-                          <button
-                            className="company-danger-button"
-                            type="button"
-                            disabled={busy}
-                            title={busy ? "Une action est en cours." : undefined}
-                            onClick={() =>
-                              setDialog({ application, action: "reject" })
-                            }
-                          >
-                            Refuser
-                          </button>
-                        </>
-                      )}
-                      {application.status === "ACCEPTED" && (
-                        <>
-                          <button
-                            className="company-danger-button"
-                            type="button"
-                            disabled={busy}
-                            title={busy ? "Une action est en cours." : undefined}
-                            onClick={() =>
-                              setDialog({ application, action: "reject" })
-                            }
-                          >
-                            Refuser
-                          </button>
-                          <span className="company-application-waiting">
-                            En attente de la confirmation de l’étudiant
-                          </span>
-                        </>
-                      )}
-                      {application.status === "CONFIRMED" && (
-                        <Link
-                          className="company-small-link"
-                          to="/company/conventions"
-                        >
-                          Voir la convention
-                        </Link>
-                      )}
-                    </div>
-                  </article>
-                );
-              })}
+        <section className="company-panel company-applicant-panel" aria-live="polite">
+          {!selectedOfferId ? (
+            <div className="company-empty-state company-select-prompt">
+              <FileText size={25} />
+              <strong>Choisissez une offre</strong>
+              <span>Les candidatures ne sont chargées qu’après votre sélection.</span>
             </div>
           ) : (
-            <EmptyState
-              title={
-                counts.total
-                  ? "Aucune candidature ne correspond"
-                  : "Aucune candidature reçue"
-              }
-              message={
-                counts.total
-                  ? "Essayez une autre recherche ou un autre statut."
-                  : "Les candidatures reçues pour cette offre apparaîtront ici."
-              }
-              actionLabel={
-                counts.total ? "Voir les offres" : "Publier une offre"
-              }
-              actionTo={
-                counts.total ? "/company/offres" : "/company/offres/nouvelle"
-              }
-            />
+            <>
+              {loadError && (
+                <div className="company-app-error">
+                  <ErrorBanner
+                    title={loadError.status === 403 ? "Accès refusé" : loadError.status === 404 ? "Offre introuvable" : "Chargement impossible"}
+                    message={describeCompanyError(loadError)}
+                    onClose={() => setLoadFailure(null)}
+                  />
+                  <button type="button" className="company-button company-button-secondary" onClick={reloadSelected}>
+                    Réessayer
+                  </button>
+                </div>
+              )}
+              {actionError && (
+                <div className="company-app-error">
+                  <ErrorBanner
+                    title={actionError.status === 409 ? "Action non disponible" : actionError.status === 403 ? "Accès refusé" : actionError.status === 404 ? "Candidature introuvable" : "Action impossible"}
+                    message={describeCompanyError(actionError)}
+                    onClose={() => setActionError(null)}
+                  />
+                  <button type="button" className="company-button company-button-secondary" onClick={reloadSelected}>
+                    Réessayer
+                  </button>
+                </div>
+              )}
+              <div className="company-applicant-heading">
+                <div>
+                  <div className="company-section-title">{selectedOffer?.title || "Candidatures de l’offre"}</div>
+                  <p className="company-muted">
+                    {selectedCache
+                      ? `${selectedCache.items.length} candidature${selectedCache.items.length === 1 ? "" : "s"}`
+                      : "Chargement des candidatures reçues"}
+                  </p>
+                </div>
+              </div>
+              {isLoading ? (
+                <SkeletonList />
+              ) : loadError ? null : selectedCache?.items.length ? (
+                <div className="company-applicant-list">
+                  {selectedCache.items.map((application) => {
+                    const actions = actionsFor(application.status);
+                    return (
+                      <article className="company-applicant-card" key={`${application.offerId}-${application.studentId}`}>
+                        <div className="company-applicant-card-top">
+                          <div className="company-student-avatar">{application.studentName.slice(0, 1).toUpperCase()}</div>
+                          <div className="company-applicant-name">
+                            <strong>{application.studentName}</strong>
+                            <small>Reçue le {application.createdAt ? new Date(application.createdAt).toLocaleDateString("fr-FR") : "—"}</small>
+                          </div>
+                          <StatusBadge status={application.status} />
+                        </div>
+                        {/* NEEDS BACKEND (student name, specialty, skills and CV in application responses): specialty, institution, and skills are intentionally omitted. */}
+                        <div className="company-applicant-card-footer">
+                          <div className="company-applicant-note">
+                            {application.status === "ACCEPTED" && (
+                              <span>En attente de la confirmation de l’étudiant</span>
+                            )}
+                          </div>
+                          <div className="company-applicant-actions">
+                            {/* NEEDS BACKEND (student name, specialty, skills and CV in application responses): CV is unavailable in the application response. */}
+                            <button
+                              className="company-button company-button-secondary company-cv-button"
+                              type="button"
+                              disabled
+                              title="CV non disponible"
+                              aria-label="CV non disponible"
+                            >
+                              <FileText size={15} /> CV
+                            </button>
+                            {actions.map((action) => (
+                              <button
+                                className={`company-button company-app-action${action === "reject" ? " company-button-danger" : ""}`}
+                                type="button"
+                                key={action}
+                                onClick={() => setPendingAction({
+                                  studentId: application.studentId,
+                                  studentName: application.studentName,
+                                  action,
+                                })}
+                              >
+                                {action === "accept" ? <Check size={15} /> : action === "reject" ? <X size={15} /> : <Clock3 size={15} />}
+                                {ACTION_LABELS[action]}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="company-empty-state company-applications-empty">
+                  <FileText size={24} />
+                  <strong>Aucune candidature pour cette offre</strong>
+                  <span>Les nouvelles candidatures apparaîtront ici.</span>
+                </div>
+              )}
+            </>
           )}
-        </div>
+        </section>
       </div>
 
-      {dialog && (
-        <ConfirmDialog
-          open
-          title={
-            dialog.action === "accept"
-              ? "Accepter cette candidature ?"
-              : "Refuser cette candidature ?"
-          }
-          body={
-            dialog.action === "accept"
-              ? "L’étudiant devra confirmer pour que la convention soit créée."
-              : "L’étudiant sera notifié et libérera une de ses 5 candidatures."
-          }
-          confirmLabel={
-            busy
-              ? "Mise à jour…"
-              : dialog.action === "accept"
-                ? "Accepter"
-                : "Refuser"
-          }
-          confirmDisabled={busy}
-          confirmTooltip={busy ? "Une action est en cours." : undefined}
-          onCancel={() => setDialog(null)}
-          onConfirm={() => runAction(dialog.application, dialog.action)}
-        />
+      {pendingAction && (
+        <div className="company-dialog-backdrop" role="presentation">
+          <section className="company-dialog" role="dialog" aria-modal="true" aria-labelledby="application-action-title">
+            <div id="application-action-title" className="company-section-title">Confirmer l’action</div>
+            <p>
+              {pendingAction.action === "accept"
+                ? `Accepter la candidature de ${pendingAction.studentName} ?`
+                : pendingAction.action === "reject"
+                  ? `Refuser la candidature de ${pendingAction.studentName} ?`
+                  : `Passer la candidature de ${pendingAction.studentName} en cours ?`}
+            </p>
+            <div className="company-dialog-actions">
+              <button type="button" className="company-button company-button-secondary" onClick={() => setPendingAction(null)} disabled={acting} title={acting ? "Action en cours" : undefined}>Annuler</button>
+              <button type="button" className="company-button" onClick={confirmAction} disabled={acting} title={acting ? "Action en cours" : undefined}>
+                {acting ? <LoaderCircle className="spinner" size={16} /> : null}
+                {acting ? "Mise à jour…" : "Confirmer"}
+              </button>
+            </div>
+          </section>
+        </div>
       )}
-      {toast && <Toast message={toast} onClose={() => setToast("")} />}
-    </section>
+    </div>
   );
 }

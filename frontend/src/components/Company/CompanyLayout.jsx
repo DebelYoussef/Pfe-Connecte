@@ -1,126 +1,266 @@
-import { useCallback, useEffect, useState } from "react";
 import {
-  Bell,
-  BookOpen,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import {
   BriefcaseBusiness,
-  FileCheck2,
-  FileSignature,
-  FileText,
-  LayoutDashboard,
-  UserRound,
+  ClipboardList,
+  LogOut,
+  Menu,
+  X,
 } from "lucide-react";
-import AppShell from "../layout/AppShell";
-import ErrorBanner from "../ErrorBanner";
+import { Link, NavLink, Outlet, useNavigate } from "react-router-dom";
+import { getUser, logout } from "../../auth";
 import {
-  COMPANY_DATA_CHANGED_EVENT,
-  getCompanyApplicationsToProcessCount,
-  getCompanyConventionsToSignCount,
-  getCompanyReportsToReviewCount,
-  listMyConventions,
-  listMyInterns,
-  listCompanyNotifications,
-  markCompanyNotificationRead,
+  actOnApplication,
+  listMyOffers,
+  listOfferApplications,
+  REAL,
 } from "../../services.company";
-import { countCompanyConventionActions } from "../../lib/conventionDocument";
+import ThemeToggle from "../ThemeToggle";
+import ErrorBanner from "../ErrorBanner";
+import { CompanyContext, describeCompanyError } from "./companyContext";
+import "./Company.css";
 
-const navigation = (conventionsToProcess, journalCount) => [
-  { to: "/company", label: "Accueil", icon: LayoutDashboard, end: true },
-  { to: "/company/offres", label: "Mes offres", icon: BriefcaseBusiness },
-  {
-    to: "/company/candidatures",
-    label: "Candidatures",
-    icon: FileCheck2,
-    badge: getCompanyApplicationsToProcessCount(),
-  },
-  {
-    to: "/company/conventions",
-    label: "Conventions",
-    icon: FileSignature,
-    badge: conventionsToProcess,
-  },
-  { to: "/company/journaux", label: "Journaux", icon: BookOpen, badge: journalCount },
-  {
-    to: "/company/rapports",
-    label: "Rapports",
-    icon: FileText,
-    badge: getCompanyReportsToReviewCount(),
-  },
-  {
-    to: "/company/notifications",
-    label: "Notifications",
-    icon: Bell,
-    badge: "unread",
-  },
-  { to: "/company/profil", label: "Mon profil", icon: UserRound },
-];
+function CompanyLayout() {
+  const user = getUser();
+  const navigate = useNavigate();
+  const [offers, setOffers] = useState([]);
+  const [offersLoading, setOffersLoading] = useState(true);
+  const [offersError, setOffersError] = useState(null);
+  const [applicationCache, setApplicationCache] = useState({});
+  const [applicationLoads, setApplicationLoads] = useState({});
+  const [mobileOpen, setMobileOpen] = useState(false);
+  const requestId = useRef(0);
 
-const notificationRouteMap = {
-  APPLICATION: "/company/candidatures?offer={refId}",
-  CONVENTION: "/company/conventions/{refId}",
-  JOURNAL: "/company/journaux/{refId}",
-  REPORT: "/company/rapports",
-  OFFER: "/company/offres/{refId}",
-};
-
-const notificationService = {
-  listNotifications: listCompanyNotifications,
-  markNotificationRead: markCompanyNotificationRead,
-};
-
-export default function CompanyLayout() {
-  const [conventionsToProcess, setConventionsToProcess] = useState(
-    getCompanyConventionsToSignCount,
-  );
-  const [journalCount, setJournalCount] = useState(0);
-  const [conventionsError, setConventionsError] = useState(null);
-
-  const refreshConventions = useCallback(() => {
-    listMyConventions({ limit: 100 })
-      .then(({ items }) => {
-        setConventionsToProcess(
-          countCompanyConventionActions(items, items[0]?.companyId),
-        );
-        setConventionsError(null);
-      })
-      .catch(setConventionsError);
-    listMyInterns({ limit: 100 })
-      .then(({ items }) =>
-        setJournalCount(
-          items.reduce((total, intern) => total + (intern.toValidateCount || 0), 0),
-        ),
-      )
-      .catch(() => setJournalCount(0));
-  }, []);
+  const refreshOffers = useCallback(async () => {
+    const id = ++requestId.current;
+    setOffersLoading(true);
+    setOffersError(null);
+    try {
+      const all = [];
+      let cursor;
+      do {
+        const page = await listMyOffers({ limit: 50, cursor });
+        all.push(...page.items);
+        cursor = page.nextCursor;
+      } while (cursor);
+      if (id === requestId.current) setOffers(all);
+    } catch (error) {
+      if (id === requestId.current) setOffersError(error);
+      throw error;
+    } finally {
+      if (id === requestId.current) setOffersLoading(false);
+    }
+  }, [setOffersError, setOffersLoading, setOffers]);
 
   useEffect(() => {
-    const refresh = () => refreshConventions();
-    refresh();
-    window.addEventListener(COMPANY_DATA_CHANGED_EVENT, refresh);
-    window.addEventListener("pfe:mock-journals-changed", refresh);
-    window.addEventListener("storage", refresh);
-    return () => {
-      window.removeEventListener(COMPANY_DATA_CHANGED_EVENT, refresh);
-      window.removeEventListener("pfe:mock-journals-changed", refresh);
-      window.removeEventListener("storage", refresh);
+    // The effect starts the initial external data request.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    refreshOffers().catch(() => {});
+  }, [refreshOffers]);
+
+  const loadApplications = useCallback(
+    async (offerId, { refresh = false } = {}) => {
+      if (!refresh && applicationCache[offerId]) return applicationCache[offerId];
+      setApplicationLoads((current) => ({ ...current, [offerId]: true }));
+      try {
+        const offersById = Object.fromEntries(
+          offers.map((offer) => [offer.offerId, offer]),
+        );
+        const items = [];
+        let cursor;
+        do {
+          const page = await listOfferApplications(offerId, {
+            limit: 100,
+            cursor,
+            offersById,
+          });
+          items.push(...page.items);
+          cursor = page.nextCursor;
+        } while (cursor);
+        const result = { items, loaded: true };
+        setApplicationCache((current) => ({ ...current, [offerId]: result }));
+        return result;
+      } finally {
+        setApplicationLoads((current) => ({ ...current, [offerId]: false }));
+      }
+    },
+    [applicationCache, offers],
+  );
+
+  const performApplicationAction = useCallback(
+    async (offerId, studentId, action) => {
+      const offersById = Object.fromEntries(
+        offers.map((offer) => [offer.offerId, offer]),
+      );
+      const updated = await actOnApplication(
+        offerId,
+        studentId,
+        action,
+        offersById,
+      );
+      setApplicationCache((current) => {
+        const cached = current[offerId];
+        if (!cached) return current;
+        return {
+          ...current,
+          [offerId]: {
+            ...cached,
+            items: cached.items.map((item) =>
+              item.studentId === studentId ? updated : item,
+            ),
+          },
+        };
+      });
+      return updated;
+    },
+    [offers],
+  );
+
+  const counts = useMemo(() => {
+    const pending = Object.values(applicationCache).reduce(
+      (sum, page) =>
+        sum +
+        page.items.filter((item) =>
+          ["PENDING", "VIEWED", "IN_PROGRESS"].includes(item.status),
+        ).length,
+      0,
+    );
+    const allApplicationsLoaded =
+      offers.length === 0 ||
+      offers.every((offer) => applicationCache[offer.offerId]?.loaded);
+    return {
+      openOffers: offers.filter((offer) => offer.status === "OPEN").length,
+      pending,
+      showPending: allApplicationsLoaded && offers.length > 0,
+      totalOffers: offers.length,
+      byStatus: {
+        OPEN: offers.filter((offer) => offer.status === "OPEN").length,
+        FILLED: offers.filter((offer) => offer.status === "FILLED").length,
+        CLOSED: offers.filter((offer) => offer.status === "CLOSED").length,
+      },
     };
-  }, [refreshConventions]);
+  }, [applicationCache, offers]);
+
+  const contextValue = useMemo(
+    () => ({
+      offers,
+      offersLoading,
+      offersError,
+      refreshOffers,
+      counts,
+      applicationCache,
+      applicationLoads,
+      loadApplications,
+      performApplicationAction,
+      real: REAL,
+    }),
+    [
+      offers,
+      offersLoading,
+      offersError,
+      refreshOffers,
+      counts,
+      applicationCache,
+      applicationLoads,
+      loadApplications,
+      performApplicationAction,
+    ],
+  );
+
+  const signOut = () => {
+    logout();
+    navigate("/login", { replace: true });
+  };
 
   return (
-    <>
-      {conventionsError && (
-        <ErrorBanner
-          title="Impossible de charger le compteur des conventions"
-          message={conventionsError.message || "Veuillez réessayer."}
-          onRetry={refreshConventions}
-        />
-      )}
-      <AppShell
-        roleLabel="Entreprise"
-        navItems={navigation(conventionsToProcess, journalCount)}
-        profilePath="/company/profil"
-        notificationRouteMap={notificationRouteMap}
-        notificationService={notificationService}
-      />
-    </>
+    <CompanyContext.Provider value={contextValue}>
+      <div className="company-shell">
+        <aside className={`company-sidebar${mobileOpen ? " is-open" : ""}`}>
+          <Link className="company-brand" to="/company" onClick={() => setMobileOpen(false)}>
+            <span className="company-brand-mark">PC</span>
+            <span>PFE Connect</span>
+          </Link>
+          <div className="company-nav-label">ESPACE ENTREPRISE</div>
+          <nav className="company-nav" aria-label="Navigation entreprise">
+            <NavLink to="/company/offres" onClick={() => setMobileOpen(false)}>
+              <BriefcaseBusiness size={18} />
+              <span>Mes offres</span>
+            </NavLink>
+            <NavLink
+              to="/company/candidatures"
+              onClick={() => setMobileOpen(false)}
+            >
+              <ClipboardList size={18} />
+              <span>Candidatures</span>
+              {counts.showPending && (
+                <span className="company-nav-badge">{counts.pending}</span>
+              )}
+            </NavLink>
+          </nav>
+          <div className="company-sidebar-bottom">
+            <div className="company-user">
+              <span className="company-avatar">
+                {(user?.companyName || user?.email || "E").slice(0, 1).toUpperCase()}
+              </span>
+              <span className="company-user-copy">
+                <strong>{user?.companyName || user?.email || "Entreprise"}</strong>
+                <small>{user?.email}</small>
+              </span>
+            </div>
+            <button type="button" className="company-logout" onClick={signOut}>
+              <LogOut size={17} /> Se déconnecter
+            </button>
+          </div>
+        </aside>
+        {mobileOpen && (
+          <button
+            className="company-mobile-backdrop"
+            type="button"
+            aria-label="Fermer le menu"
+            onClick={() => setMobileOpen(false)}
+          />
+        )}
+        <main className="company-main">
+          <header className="company-topbar">
+            <button
+              type="button"
+              className="company-icon-button company-menu-toggle"
+              aria-label={mobileOpen ? "Fermer le menu" : "Ouvrir le menu"}
+              onClick={() => setMobileOpen((open) => !open)}
+            >
+              {mobileOpen ? <X size={20} /> : <Menu size={20} />}
+            </button>
+            <span className="company-topbar-title">Espace entreprise</span>
+            <ThemeToggle />
+          </header>
+          {offersError && (
+            <div className="company-global-error">
+              <ErrorBanner
+                title="Impossible de charger vos offres"
+                message={describeCompanyError(offersError)}
+                onClose={() => setOffersError(null)}
+              />
+              <button
+                type="button"
+                className="company-button company-button-secondary"
+                onClick={() => refreshOffers().catch(() => {})}
+              >
+                Réessayer
+              </button>
+            </div>
+          )}
+          <section className="company-content">
+            <Outlet />
+          </section>
+        </main>
+      </div>
+    </CompanyContext.Provider>
   );
 }
+
+export default CompanyLayout;
