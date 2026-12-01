@@ -7,6 +7,7 @@ import PageHeader from "../../components/ui/PageHeader";
 import Skeleton from "../../components/ui/Skeleton";
 import Tooltip from "../../components/ui/Tooltip";
 import SkillTagEditor, { normalizeSkill } from "../../pages/student/parts/SkillTagEditor";
+import { useCompanyData } from "./CompanyDataContext";
 import {
   COMPANY_GOUVERNORATS,
   COMPANY_WORK_MODES,
@@ -65,6 +66,7 @@ function Field({ id, label, error, children }) {
 }
 
 export default function CompanyOfferForm() {
+  const { upsertOffer } = useCompanyData();
   const { offerId } = useParams();
   const navigate = useNavigate();
   const isEdit = Boolean(offerId);
@@ -74,6 +76,7 @@ export default function CompanyOfferForm() {
   const [saving, setSaving] = useState(false);
   const [loadError, setLoadError] = useState(null);
   const [saveError, setSaveError] = useState(null);
+  const [serverFieldErrors, setServerFieldErrors] = useState({});
   const [submitted, setSubmitted] = useState(false);
   const [confirmLeave, setConfirmLeave] = useState(false);
 
@@ -145,6 +148,12 @@ export default function CompanyOfferForm() {
   }, [dirty]);
 
   function setField(key, value) {
+    setServerFieldErrors((current) => {
+      if (!(key in current)) return current;
+      const next = { ...current };
+      delete next[key];
+      return next;
+    });
     setForm((current) => ({ ...current, [key]: value }));
   }
 
@@ -152,6 +161,7 @@ export default function CompanyOfferForm() {
     event?.preventDefault();
     setSubmitted(true);
     setSaveError(null);
+    setServerFieldErrors({});
     if (hasErrors || (isEdit && !dirty) || saving) return;
     const payload = {
       title: form.title.trim(),
@@ -160,19 +170,21 @@ export default function CompanyOfferForm() {
       keywords: form.keywords,
       gouvernorat: form.gouvernorat,
       durationWeeks: Number(form.durationWeeks),
-      // NOT IN API YET: workMode is stored only by the company mock service.
+      // NEEDS BACKEND (workMode on offers)
       workMode: form.workMode,
     };
     setSaving(true);
     try {
       if (isEdit) {
         const updated = await updateOffer(offerId, payload);
+        upsertOffer(updated);
         navigate(`/company/offres/${updated.offerId}`, {
           replace: true,
           state: { toast: "Offre modifiée." },
         });
       } else {
         const created = await createOffer(payload);
+        upsertOffer(created);
         navigate(`/company/offres/${created.offerId}`, {
           replace: true,
           state: { toast: "Offre publiée." },
@@ -180,6 +192,10 @@ export default function CompanyOfferForm() {
       }
     } catch (error) {
       setSaveError(error);
+      const field = error.details?.field;
+      if (error.status === 400 && field && field in EMPTY_FORM) {
+        setServerFieldErrors({ [field]: error.message });
+      }
     } finally {
       setSaving(false);
     }
@@ -229,39 +245,39 @@ export default function CompanyOfferForm() {
 
       {saveError && (
         <ErrorBanner
-          title="Enregistrement impossible"
+          title={saveError.status === 403 ? "Accès refusé" : saveError.status === 404 ? "Offre introuvable" : "Enregistrement impossible"}
           message={saveError.message || "Veuillez réessayer."}
           onRetry={() => submit()}
         />
       )}
 
       <form className="company-offer-form" onSubmit={submit} noValidate>
-        <Field id="offer-title" label="Titre de l’offre" error={submitted ? errors.title : ""}>
+        <Field id="offer-title" label="Titre de l’offre" error={submitted ? serverFieldErrors.title || errors.title : ""}>
           <input
             id="offer-title"
             className="company-form-control"
             value={form.title}
             maxLength={200}
-            aria-invalid={submitted && Boolean(errors.title)}
+            aria-invalid={submitted && Boolean(errors.title || serverFieldErrors.title)}
             onChange={(event) => setField("title", event.target.value)}
           />
           <span className="company-field-counter">{form.title.length} / 200</span>
         </Field>
 
-        <Field id="offer-description" label="Description" error={submitted ? errors.description : ""}>
+        <Field id="offer-description" label="Description" error={submitted ? serverFieldErrors.description || errors.description : ""}>
           <textarea
             id="offer-description"
             className="company-form-control company-form-textarea"
             value={form.description}
             maxLength={5000}
             rows={7}
-            aria-invalid={submitted && Boolean(errors.description)}
+            aria-invalid={submitted && Boolean(errors.description || serverFieldErrors.description)}
             onChange={(event) => setField("description", event.target.value)}
           />
           <span className="company-field-counter">{form.description.length} / 5 000</span>
         </Field>
 
-        <Field id="offer-skills" label="Compétences demandées" error={submitted ? errors.skills : ""}>
+        <Field id="offer-skills" label="Compétences demandées" error={submitted ? serverFieldErrors.skills || errors.skills : ""}>
           <SkillTagEditor
             inputId="offer-skills"
             values={form.skills}
@@ -272,7 +288,7 @@ export default function CompanyOfferForm() {
           />
         </Field>
 
-        <Field id="offer-keywords" label="Mots-clés" error={submitted ? errors.keywords : ""}>
+        <Field id="offer-keywords" label="Mots-clés" error={submitted ? serverFieldErrors.keywords || errors.keywords : ""}>
           <SkillTagEditor
             inputId="offer-keywords"
             values={form.keywords}
@@ -284,12 +300,12 @@ export default function CompanyOfferForm() {
         </Field>
 
         <div className="company-form-two-columns">
-          <Field id="offer-gouvernorat" label="Gouvernorat" error={submitted ? errors.gouvernorat : ""}>
+          <Field id="offer-gouvernorat" label="Gouvernorat" error={submitted ? serverFieldErrors.gouvernorat || errors.gouvernorat : ""}>
             <select
               id="offer-gouvernorat"
               className="company-form-control"
               value={form.gouvernorat}
-              aria-invalid={submitted && Boolean(errors.gouvernorat)}
+              aria-invalid={submitted && Boolean(errors.gouvernorat || serverFieldErrors.gouvernorat)}
               onChange={(event) => setField("gouvernorat", event.target.value)}
             >
               <option value="">Sélectionner un gouvernorat</option>
@@ -299,7 +315,7 @@ export default function CompanyOfferForm() {
             </select>
           </Field>
 
-          <Field id="offer-duration" label="Durée du stage (semaines)" error={submitted ? errors.durationWeeks : ""}>
+          <Field id="offer-duration" label="Durée du stage (semaines)" error={submitted ? serverFieldErrors.durationWeeks || errors.durationWeeks : ""}>
             <input
               id="offer-duration"
               className="company-form-control"
@@ -307,7 +323,7 @@ export default function CompanyOfferForm() {
               min="1"
               step="1"
               value={form.durationWeeks}
-              aria-invalid={submitted && Boolean(errors.durationWeeks)}
+              aria-invalid={submitted && Boolean(errors.durationWeeks || serverFieldErrors.durationWeeks)}
               onChange={(event) => setField("durationWeeks", event.target.value)}
             />
             <div className="company-duration-presets" aria-label="Durées suggérées">
@@ -325,18 +341,19 @@ export default function CompanyOfferForm() {
           </Field>
         </div>
 
-        <Field id="offer-work-mode" label="Mode de travail" error={submitted ? errors.workMode : ""}>
+        <Field id="offer-work-mode" label="Mode de travail" error={submitted ? serverFieldErrors.workMode || errors.workMode : ""}>
           <select
             id="offer-work-mode"
             className="company-form-control"
             value={form.workMode}
-            aria-invalid={submitted && Boolean(errors.workMode)}
+            aria-invalid={submitted && Boolean(errors.workMode || serverFieldErrors.workMode)}
             onChange={(event) => setField("workMode", event.target.value)}
           >
             {COMPANY_WORK_MODES.map((mode) => (
               <option value={mode} key={mode}>{WORK_MODE_LABELS[mode]}</option>
             ))}
           </select>
+          <p className="mt-1.5 text-[12px] text-[var(--muted)]">Enregistré uniquement sur cet appareil pour le moment</p>
         </Field>
 
         <div className="company-offer-form-actions">

@@ -21,8 +21,8 @@ import {
 
 export const REAL = {
   me: true,
-  offers: false,
-  applications: false,
+  offers: true,
+  applications: true,
   conventions: false,
   journals: false,
   reports: false,
@@ -31,6 +31,7 @@ export const REAL = {
 };
 
 export const COMPANY_DATA_CHANGED_EVENT = "pfe:company-data-changed";
+export const COMPANY_APPLICATIONS_CHANGED_EVENT = "pfe:company-applications-changed";
 
 const WAIT_MS = 60;
 const OFFER_STATUSES = ["OPEN", "CLOSED", "FILLED"];
@@ -59,6 +60,8 @@ const ID = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const OTHER_COMPANY_ID = ID(999);
 const FOREIGN_OFFER_ID = ID(199);
 const stores = new Map();
+const companyOfferCache = new Map();
+const offerApplicationsCache = new Map();
 // NOT IN API YET: logo, contact email, sector, size, gouvernorat, description and links.
 const PROFILE_EXTRA_DEFAULTS = {
   avatarUrl: null,
@@ -76,6 +79,97 @@ function notifyCompanyDataChanged() {
   if (typeof window !== "undefined") {
     window.dispatchEvent(new Event(COMPANY_DATA_CHANGED_EVENT));
   }
+}
+
+function notifyCompanyApplicationsChanged() {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new Event(COMPANY_APPLICATIONS_CHANGED_EVENT));
+  }
+}
+
+function offerExtrasKey(offerId) {
+  return `offer-extras-${offerId}`;
+}
+
+function readOfferExtras(offerId) {
+  try {
+    const extras = JSON.parse(localStorage.getItem(offerExtrasKey(offerId)) || "{}");
+    return extras && typeof extras === "object" ? extras : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveOfferExtras(offerId, patch) {
+  const extras = { ...readOfferExtras(offerId), ...patch };
+  localStorage.setItem(offerExtrasKey(offerId), JSON.stringify(extras));
+  return extras;
+}
+
+function adaptCompanyOffer(offer) {
+  if (!offer) return offer;
+  const user = getUser() || {};
+  const adapted = {
+    ...offer,
+    companyName: user.companyName?.trim() || user.email || "Entreprise",
+    workMode: readOfferExtras(offer.offerId).workMode || null,
+    keywords: offer.keywords ?? [],
+    skills: offer.skills ?? [],
+    similar: offer.similar ?? [],
+  };
+  companyOfferCache.set(adapted.offerId, adapted);
+  return adapted;
+}
+
+function adaptCompanyApplication(application) {
+  const offer = companyOfferCache.get(application.offerId);
+  return {
+    ...application,
+    offerTitle: offer?.title || "Offre indisponible",
+    studentName:
+      application.studentName ??
+      `Candidat ${String(application.studentId || "").slice(0, 6)}`,
+  };
+}
+
+function countApplicationStatuses(applications) {
+  const counts = Object.fromEntries(
+    APPLICATION_STATUSES.map((status) => [status, 0]),
+  );
+  for (const application of applications) {
+    if (counts[application.status] !== undefined) counts[application.status] += 1;
+  }
+  return { ...counts, total: applications.length };
+}
+
+export function getLoadedOfferApplicationCounts() {
+  const result = {};
+  for (const [offerId, cache] of offerApplicationsCache) {
+    if (!cache.loaded) continue;
+    const counts = countApplicationStatuses([...cache.items.values()]);
+    result[offerId] = {
+      total: counts.total,
+      toProcess: counts.PENDING + counts.VIEWED,
+    };
+  }
+  return result;
+}
+
+export function getCompanyApplicationsToProcessCount() {
+  if (!REAL.applications) {
+    const store = optionalStore();
+    const companyId = getUser()?.userId;
+    return (
+      store?.applications.filter(
+        (application) =>
+          application.companyId === companyId &&
+          ["PENDING", "VIEWED"].includes(application.status),
+      ).length || 0
+    );
+  }
+  const counts = getLoadedOfferApplicationCounts();
+  if (!Object.keys(counts).length) return undefined;
+  return Object.values(counts).reduce((total, item) => total + item.toProcess, 0);
 }
 
 const wait = (value) =>
@@ -854,45 +948,46 @@ export async function updateMe(partial = {}) {
   return { ...user, ...extras };
 }
 
-export async function listMyOffers({ status, limit = 5, cursor = null } = {}) {
+async function mockListMyOffers({ status, limit = 5, cursor = null } = {}) {
   const companyId = currentCompanyId();
-  if (REAL.offers) {
-    const query = new URLSearchParams();
-    if (status) query.set("status", status);
-    if (limit) query.set("limit", String(limit));
-    if (cursor) query.set("cursor", cursor);
-    const result = await api(`/v1/offers${query.size ? `?${query}` : ""}`);
-    return {
-      items: (result.items || []).filter((offer) => offer.companyId === companyId),
-      nextCursor: result.nextCursor ?? null,
-    };
-  }
   const store = storeFor(companyId);
   const offers = ownOffers(store, companyId).filter((offer) => !status || offer.status === status);
   return wait(page(offers, limit, cursor));
 }
 
-export async function getOffer(offerId) {
+export async function listMyOffers({ status, limit = 5, cursor = null } = {}) {
+  if (!REAL.offers) return mockListMyOffers({ status, limit, cursor });
+  const query = new URLSearchParams();
+  query.set("mine", "true");
+  if (limit) query.set("limit", String(limit));
+  if (cursor) query.set("cursor", cursor);
+  const result = await api(`/v1/offers?${query}`);
+  const items = (result.items || []).map(adaptCompanyOffer);
+  return {
+    items: status ? items.filter((offer) => offer.status === status) : items,
+    nextCursor: result.nextCursor ?? null,
+  };
+}
+
+async function mockGetOffer(offerId) {
   const companyId = currentCompanyId();
-  if (REAL.offers) {
-    const offer = await api(`/v1/offers/${encodeURIComponent(offerId)}`);
-    if (offer.companyId !== companyId)
-      throw fail(403, "FORBIDDEN", "Vous ne pouvez pas consulter cette offre.");
-    return offer;
-  }
   const store = storeFor(companyId);
   const offer = findOffer(store, offerId, companyId);
   return wait(copy(offer));
 }
 
-export async function createOffer(payload) {
+export async function getOffer(offerId) {
+  if (!REAL.offers) return mockGetOffer(offerId);
+  const companyId = currentCompanyId();
+  const offer = await api(`/v1/offers/${encodeURIComponent(offerId)}`);
+  if (offer.companyId !== companyId)
+    throw fail(403, "FORBIDDEN", "Vous ne pouvez pas consulter cette offre.");
+  return adaptCompanyOffer(offer);
+}
+
+async function mockCreateOffer(payload) {
   const companyId = currentCompanyId();
   const offer = validateOfferInput(payload);
-  if (REAL.offers) {
-    const apiFields = { ...offer };
-    delete apiFields.workMode;
-    return api("/v1/offers", { method: "POST", body: apiFields });
-  }
   const similar = findSimilarSubjects(offer);
   const created = {
     offerId: createId(),
@@ -906,43 +1001,33 @@ export async function createOffer(payload) {
   return wait(copy(created));
 }
 
+export async function createOffer(payload) {
+  if (!REAL.offers) return mockCreateOffer(payload);
+  const offer = validateOfferInput(payload);
+  const request = {
+    title: offer.title,
+    description: offer.description,
+    keywords: offer.keywords,
+    skills: offer.skills,
+    gouvernorat: offer.gouvernorat,
+    durationWeeks: offer.durationWeeks,
+  };
+  const created = await api("/v1/offers", { method: "POST", body: request });
+  if (offer.workMode) saveOfferExtras(created.offerId, { workMode: offer.workMode });
+  return adaptCompanyOffer(created);
+}
+
 const STATUS_TRANSITIONS = {
   OPEN: ["CLOSED", "FILLED"],
   CLOSED: ["OPEN"],
   FILLED: [],
 };
 
-export async function updateOffer(offerId, patch) {
+async function mockUpdateOffer(offerId, patch) {
   const companyId = currentCompanyId();
   const next = validateOfferInput(patch, { partial: true });
   if (!Object.keys(next).length)
     throw fail(400, "VALIDATION_ERROR", "Aucune modification à enregistrer.");
-  if (REAL.offers) {
-    const current = await api(`/v1/offers/${encodeURIComponent(offerId)}`);
-    if (current.companyId !== companyId)
-      throw fail(403, "FORBIDDEN", "Vous ne pouvez pas gérer cette offre.");
-    if (
-      Object.keys(next).some((field) => field !== "status") &&
-      !["OPEN", "CLOSED"].includes(current.status)
-    ) {
-      throw fail(409, "CONFLICT", "Une offre pourvue ne peut plus être modifiée.");
-    }
-    if (
-      next.status &&
-      !STATUS_TRANSITIONS[current.status]?.includes(next.status)
-    ) {
-      throw fail(409, "CONFLICT", "Cette transition de statut n’est pas autorisée.", {
-        from: current.status,
-        to: next.status,
-      });
-    }
-    const apiFields = { ...next };
-    delete apiFields.workMode;
-    return api(`/v1/offers/${encodeURIComponent(offerId)}`, {
-      method: "PATCH",
-      body: apiFields,
-    });
-  }
   const store = storeFor(companyId);
   const current = findOffer(store, offerId, companyId);
   if (
@@ -965,10 +1050,35 @@ export async function updateOffer(offerId, patch) {
   return wait(copy(current));
 }
 
+export async function updateOffer(offerId, patch) {
+  if (!REAL.offers) return mockUpdateOffer(offerId, patch);
+  const next = validateOfferInput(patch, { partial: true });
+  const apiFields = Object.fromEntries(
+    Object.entries(next).filter(([field]) => field !== "workMode"),
+  );
+  if (!Object.keys(apiFields).length && !("workMode" in next))
+    throw fail(400, "VALIDATION_ERROR", "Aucune modification à enregistrer.");
+  if (Object.keys(apiFields).length) {
+    const updated = await api(`/v1/offers/${encodeURIComponent(offerId)}`, {
+      method: "PATCH",
+      body: apiFields,
+    });
+    if (next.workMode) saveOfferExtras(offerId, { workMode: next.workMode });
+    return adaptCompanyOffer(updated);
+  }
+  const current = await getOffer(offerId);
+  saveOfferExtras(offerId, { workMode: next.workMode });
+  return adaptCompanyOffer(current);
+}
+
 export function getMyOfferStats() {
-  const store = optionalStore();
+  const store = REAL.offers ? null : optionalStore();
   const companyId = getUser()?.userId;
-  const offers = store && companyId ? ownOffers(store, companyId) : [];
+  const offers = REAL.offers
+    ? [...companyOfferCache.values()]
+    : store && companyId
+      ? ownOffers(store, companyId)
+      : [];
   return {
     total: offers.length,
     open: offers.filter((offer) => offer.status === "OPEN").length,
@@ -977,7 +1087,7 @@ export function getMyOfferStats() {
   };
 }
 
-export function getOfferApplicationCounts() {
+function mockGetOfferApplicationCounts() {
   const store = optionalStore();
   if (!store) return {};
   const companyId = getUser()?.userId;
@@ -990,15 +1100,27 @@ export function getOfferApplicationCounts() {
   return counts;
 }
 
-function countApplicationStatuses(applications) {
-  const counts = Object.fromEntries(
-    APPLICATION_STATUSES.map((status) => [status, 0]),
-  );
-  for (const application of applications) counts[application.status] += 1;
-  return { ...counts, total: applications.length };
+export function getOfferApplicationCounts() {
+  return REAL.applications
+    ? getLoadedOfferApplicationCounts()
+    : mockGetOfferApplicationCounts();
 }
 
 export function getOfferApplicationStatusCounts(offerId) {
+  if (REAL.applications) {
+    if (offerId) {
+      const cached = offerApplicationsCache.get(offerId);
+      return cached?.loaded
+        ? countApplicationStatuses([...cached.items.values()])
+        : null;
+    }
+    const loaded = [...offerApplicationsCache.values()]
+      .filter((cache) => cache.loaded)
+      .flatMap((cache) => [...cache.items.values()]);
+    return loaded.length || [...offerApplicationsCache.values()].some((cache) => cache.loaded)
+      ? countApplicationStatuses(loaded)
+      : null;
+  }
   const store = optionalStore();
   const companyId = getUser()?.userId;
   const applications =
@@ -1014,34 +1136,11 @@ export function getCompanyApplicationStatusCounts() {
   return getOfferApplicationStatusCounts();
 }
 
-export async function listOfferApplications(
+async function mockListOfferApplications(
   offerId,
   { limit = 100, cursor = null } = {},
 ) {
   const companyId = currentCompanyId();
-  if (REAL.applications) {
-    const query = new URLSearchParams();
-    if (limit) query.set("limit", String(limit));
-    if (cursor) query.set("cursor", cursor);
-    const suffix = query.size ? `?${query}` : "";
-    const result = await api(
-      `/v1/offers/${encodeURIComponent(offerId)}/applications${suffix}`,
-    );
-    return {
-      ...result,
-      items: result.items.map((application) => ({
-        ...application,
-        // NOT IN API YET: profile details are mock-only display enrichments.
-        studentName: "Étudiant",
-        specialty: "",
-        institution: "",
-        skills: [],
-        gouvernorat: "",
-        cvAvailable: false,
-      })),
-    };
-  }
-
   const store = storeFor(companyId);
   findOffer(store, offerId, companyId);
   const now = new Date().toISOString();
@@ -1082,6 +1181,46 @@ export async function listOfferApplications(
   return wait(page(items, limit, cursor));
 }
 
+export async function listOfferApplications(
+    offerId,
+    { limit = 100, cursor = null, refresh = false } = {},
+) {
+    if (!REAL.applications) return mockListOfferApplications(offerId, { limit, cursor });
+
+    if (refresh && !cursor) offerApplicationsCache.delete(offerId);
+    const cached = offerApplicationsCache.get(offerId);
+    if (cached?.loaded && !cursor) {
+      return { items: [...cached.items.values()], nextCursor: null };
+    }
+
+    const query = new URLSearchParams();
+    if (limit) query.set("limit", String(limit));
+    if (cursor) query.set("cursor", cursor);
+    const suffix = query.size ? `?${query}` : "";
+    const result = await api(
+      `/v1/offers/${encodeURIComponent(offerId)}/applications${suffix}`,
+    );
+    const cache = cached || { items: new Map(), loaded: false };
+    for (const application of result.items || []) {
+      cache.items.set(
+        application.studentId,
+        adaptCompanyApplication(application),
+      );
+    }
+    cache.loaded = !result.nextCursor;
+    offerApplicationsCache.set(offerId, cache);
+    if (cache.loaded) notifyCompanyApplicationsChanged();
+    return {
+      items: (result.items || []).map(adaptCompanyApplication),
+      nextCursor: result.nextCursor ?? null,
+    };
+}
+
+export function getLoadedOfferApplications(offerId) {
+    const cache = offerApplicationsCache.get(offerId);
+    return cache?.loaded ? [...cache.items.values()] : null;
+}
+
 const COMPANY_ACTION_TARGETS = {
   in_progress: {
     status: "IN_PROGRESS",
@@ -1097,7 +1236,7 @@ const COMPANY_ACTION_TARGETS = {
   },
 };
 
-export async function actOnApplication(offerId, studentId, action) {
+async function mockActOnApplication(offerId, studentId, action) {
   const companyId = currentCompanyId();
   if (["confirm", "decline", "withdraw"].includes(action)) {
     throw fail(403, "FORBIDDEN", "Cette action est réservée à l’étudiant.");
@@ -1105,15 +1244,6 @@ export async function actOnApplication(offerId, studentId, action) {
   const transition = COMPANY_ACTION_TARGETS[action];
   if (!transition) {
     throw fail(400, "VALIDATION_ERROR", "Cette action de candidature est inconnue.");
-  }
-
-  if (REAL.applications) {
-    const application = await api(
-      `/v1/applications/${encodeURIComponent(offerId)}/${encodeURIComponent(studentId)}`,
-      { method: "PATCH", body: { action } },
-    );
-    notifyCompanyDataChanged();
-    return application;
   }
 
   const store = storeFor(companyId);
@@ -1140,7 +1270,28 @@ export async function actOnApplication(offerId, studentId, action) {
   return wait(enrichApplication(store, application));
 }
 
-export async function listCompanyApplications({
+export async function actOnApplication(offerId, studentId, action) {
+  if (["confirm", "decline", "withdraw"].includes(action)) {
+    throw fail(403, "FORBIDDEN", "Cette action est réservée à l’étudiant.");
+  }
+  if (!COMPANY_ACTION_TARGETS[action]) {
+    throw fail(400, "VALIDATION_ERROR", "Cette action de candidature est inconnue.");
+  }
+  if (!REAL.applications) return mockActOnApplication(offerId, studentId, action);
+
+  const updated = await api(
+    `/v1/applications/${encodeURIComponent(offerId)}/${encodeURIComponent(studentId)}`,
+    { method: "PATCH", body: { action } },
+  );
+  const cache = offerApplicationsCache.get(offerId);
+  if (cache?.items.has(studentId)) {
+    cache.items.set(studentId, adaptCompanyApplication(updated));
+  }
+  notifyCompanyApplicationsChanged();
+  return adaptCompanyApplication(updated);
+}
+
+async function mockListCompanyApplications({
   status,
   offerId,
   limit = 100,
@@ -1158,6 +1309,17 @@ export async function listCompanyApplications({
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
     .map((application) => enrichApplication(store, application));
   return wait(page(items, limit, cursor));
+}
+
+export async function listCompanyApplications(options = {}) {
+  if (!REAL.applications) return mockListCompanyApplications(options);
+  const { status, offerId, limit = 100, cursor = null } = options;
+  const items = [...offerApplicationsCache.entries()]
+    .filter(([id, cache]) => cache.loaded && (!offerId || id === offerId))
+    .flatMap(([, cache]) => [...cache.items.values()])
+    .filter((application) => !status || application.status === status)
+    .sort((left, right) => right.createdAt.localeCompare(left.createdAt));
+  return page(items, limit, cursor);
 }
 
 export async function listMyConventions({ state, limit = 100, cursor = null } = {}) {
@@ -1670,18 +1832,6 @@ export async function markAllCompanyNotificationsRead() {
     notification.read = true;
   });
   return wait({ updated: store.notifications.length });
-}
-
-export function getCompanyApplicationsToProcessCount() {
-  const store = optionalStore();
-  const companyId = getUser()?.userId;
-  return (
-    store?.applications.filter(
-      (application) =>
-        application.companyId === companyId &&
-        ["PENDING", "VIEWED"].includes(application.status),
-    ).length || 0
-  );
 }
 
 export function getCompanyConventionsToSignCount() {

@@ -15,14 +15,13 @@ import EmptyState from "../../components/ui/EmptyState";
 import Skeleton from "../../components/ui/Skeleton";
 import StatusBadge from "../../components/ui/StatusBadge";
 import {
-  listCompanyApplications,
   listCompanyJournals,
   listCompanyNotifications,
   listMyConventions,
   listMyInterns,
-  listMyOffers,
   listReportsForReview,
 } from "../../services.company";
+import { useCompanyData } from "./CompanyDataContext";
 import {
   countCompanyConventionActions,
   getCompanyConventionAction,
@@ -72,7 +71,7 @@ function DashboardSection({ title, to, children }) {
   return (
     <section className="company-dashboard-section">
       <div className="company-dashboard-section-heading">
-        <h2>{title}</h2>
+        <h3>{title}</h3>
         <Link to={to}>Voir tout</Link>
       </div>
       {children}
@@ -81,6 +80,12 @@ function DashboardSection({ title, to, children }) {
 }
 
 export default function CompanyHome() {
+  const {
+    offers,
+    offersLoading,
+    offersError,
+    refreshOffers,
+  } = useCompanyData();
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -97,23 +102,19 @@ export default function CompanyHome() {
     setError(null);
     try {
       const [
-        offers,
-        applications,
         conventions,
         reports,
         journals,
         interns,
         notifications,
       ] = await Promise.all([
-        listMyOffers({ limit: 100 }),
-        listCompanyApplications({ limit: 100 }),
         listMyConventions({ limit: 100 }),
         listReportsForReview({ limit: 100 }),
         listCompanyJournals({ limit: 100 }),
         listMyInterns({ limit: 100 }),
         listCompanyNotifications({ limit: 100 }),
       ]);
-      setData({ offers: offers.items, applications: applications.items, conventions: conventions.items, reports: reports.items, journals: journals.items, interns: interns.items, notifications: notifications.items });
+      setData({ conventions: conventions.items, reports: reports.items, journals: journals.items, interns: interns.items, notifications: notifications.items });
     } catch (loadError) {
       setError(loadError);
     } finally {
@@ -137,9 +138,6 @@ export default function CompanyHome() {
 
   const derived = useMemo(() => {
     if (!data) return null;
-    const pendingApplications = data.applications.filter((application) =>
-      ["PENDING", "VIEWED"].includes(application.status),
-    );
     const conventionActions = data.conventions.filter((convention) =>
       ["TO_COMPLETE", "TO_SIGN"].includes(
         getCompanyConventionAction(convention, convention.companyId),
@@ -149,8 +147,6 @@ export default function CompanyHome() {
     const journalsToReview = data.journals.filter((journal) => !journal.validated);
     const lateWeeks = data.interns.flatMap((intern) => intern.lateWeeks || []);
     return {
-      openOffers: data.offers.filter((offer) => offer.status === "OPEN"),
-      pendingApplications,
       conventionActions,
       conventionActionCount: countCompanyConventionActions(
         data.conventions,
@@ -159,9 +155,6 @@ export default function CompanyHome() {
       reportsToReview,
       journalsToReview,
       lateWeeks,
-      recentApplications: [...data.applications]
-        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-        .slice(0, 5),
       recentNotifications: [...data.notifications]
         .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
         .slice(0, 5),
@@ -169,10 +162,11 @@ export default function CompanyHome() {
   }, [data]);
 
   const retry = () => setAttempt((value) => value + 1);
+  const openOffers = offers.filter((offer) => offer.status === "OPEN");
   const statCards = derived
     ? [
-        { label: "Offres ouvertes", value: derived.openOffers.length, to: "/company/offres", icon: BriefcaseBusiness },
-        { label: "Candidatures à traiter", value: derived.pendingApplications.length, to: "/company/candidatures", icon: FileCheck2 },
+        { label: "Offres ouvertes", value: openOffers.length, to: "/company/offres", icon: BriefcaseBusiness },
+        { label: "Voir les candidatures", to: "/company/candidatures", icon: FileCheck2, linkOnly: true },
         { label: "Conventions à traiter", value: derived.conventionActionCount, to: "/company/conventions", icon: FileSignature },
         { label: "Rapports à examiner", value: derived.reportsToReview.length, to: "/company/rapports", icon: FileText },
       ]
@@ -199,22 +193,28 @@ export default function CompanyHome() {
           onRetry={retry}
         />
       )}
-
+      {offersError && (
+        <ErrorBanner
+          title={offersError.status === 403 ? "Accès refusé" : offersError.status === 404 ? "Offres introuvables" : "Impossible de charger les offres"}
+          message={offersError.message || "Veuillez réessayer."}
+          onRetry={() => refreshOffers().catch(() => {})}
+        />
+      )}
       <section className="company-dashboard-stats" aria-label="Indicateurs">
-        {loading
+        {loading || offersLoading || offersError
           ? Array.from({ length: 4 }, (_, index) => (
               <div className="company-dashboard-stat" key={index}>
                 <Skeleton className="company-stat-number" />
                 <Skeleton className="company-stat-label" />
               </div>
             ))
-          : statCards.map(({ label, value, to, icon: Icon }) => (
+          : statCards.map(({ label, value, to, icon: Icon, linkOnly }) => (
               <Link className="company-dashboard-stat" to={to} key={label}>
                 <span className="company-dashboard-stat-icon">
                   <Icon size={18} aria-hidden="true" />
                 </span>
                 <span className="company-dashboard-stat-copy">
-                  <strong>{value}</strong>
+                  {!linkOnly && <strong>{value}</strong>}
                   <span>{label}</span>
                 </span>
                 <ArrowUpRight size={16} aria-hidden="true" />
@@ -224,38 +224,38 @@ export default function CompanyHome() {
 
       <div className="company-dashboard-columns">
         <div className="company-dashboard-main">
-          <DashboardSection title="Candidatures récentes" to="/company/candidatures">
-            {loading ? (
-              <LoadingRows count={5} />
-            ) : error ? null : derived?.recentApplications.length ? (
+          <DashboardSection title="Offres ouvertes" to="/company/offres">
+            {offersLoading ? (
+              <LoadingRows count={3} />
+            ) : offersError ? null : openOffers.length ? (
               <ul className="company-dashboard-list">
-                {derived.recentApplications.map((application) => (
-                  <li key={`${application.studentId}-${application.offerId}`}>
-                    <Link
-                      className="company-dashboard-list-link"
-                      to={`/company/candidatures?offer=${encodeURIComponent(application.offerId)}`}
-                    >
-                      <span className="company-student-avatar">{initials(application.studentName)}</span>
+                {openOffers.slice(0, 5).map((offer) => (
+                  <li key={offer.offerId}>
+                    <Link className="company-dashboard-list-link" to={`/company/offres/${offer.offerId}`}>
+                      <span className="company-student-avatar"><BriefcaseBusiness size={17} aria-hidden="true" /></span>
                       <span className="company-dashboard-row-copy">
-                        <strong>{application.studentName}</strong>
-                        <span>{application.offerTitle}</span>
+                        <strong>{offer.title}</strong>
+                        <span>{offer.gouvernorat}</span>
                       </span>
-                      <span className="company-dashboard-row-meta">
-                        <StatusBadge status={application.status} />
-                        <time dateTime={application.createdAt}>{formatDate(application.createdAt)}</time>
-                      </span>
+                      <StatusBadge status={offer.status} />
                     </Link>
                   </li>
                 ))}
               </ul>
             ) : (
               <EmptyState
-                title="Aucune candidature pour le moment"
-                message="Les candidatures reçues apparaîtront ici."
+                title="Aucune offre ouverte"
+                message="Les offres ouvertes apparaîtront ici."
                 actionLabel="Publier une offre"
                 actionTo="/company/offres/nouvelle"
               />
             )}
+          </DashboardSection>
+
+          <DashboardSection title="Candidatures" to="/company/candidatures">
+            {/* NEEDS BACKEND (application count endpoint without the viewed side effect) */}
+            <p>Consultez les candidatures d’une offre que vous sélectionnez.</p>
+            <Link className="company-small-link" to="/company/candidatures">Voir les candidatures</Link>
           </DashboardSection>
 
           <DashboardSection title="Conventions à traiter" to="/company/conventions">
@@ -296,13 +296,13 @@ export default function CompanyHome() {
         <aside className="company-dashboard-aside">
           <section className="company-dashboard-section">
             <div className="company-dashboard-section-heading">
-              <h2>À traiter</h2>
+              <h3>À traiter</h3>
             </div>
             {loading ? (
               <LoadingRows count={4} />
             ) : error ? null : (
               <ul className="company-task-list">
-                <li><Link to="/company/candidatures"><FileCheck2 size={17} aria-hidden="true" /><span>Candidatures</span><strong>{derived?.pendingApplications.length ?? 0}</strong></Link></li>
+                <li><Link to="/company/candidatures"><FileCheck2 size={17} aria-hidden="true" /><span>Voir les candidatures</span></Link></li>
                 <li><Link to="/company/conventions"><FileSignature size={17} aria-hidden="true" /><span>Conventions</span><strong>{derived?.conventionActionCount ?? 0}</strong></Link></li>
                 <li><Link to="/company/journaux"><BookOpen size={17} aria-hidden="true" /><span>Journaux</span><strong>{(derived?.journalsToReview.length ?? 0) + (derived?.lateWeeks.length ?? 0)}</strong></Link></li>
                 <li><Link to="/company/rapports"><FileText size={17} aria-hidden="true" /><span>Rapports</span><strong>{derived?.reportsToReview.length ?? 0}</strong></Link></li>

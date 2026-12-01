@@ -13,7 +13,6 @@ import AppShell from "../layout/AppShell";
 import ErrorBanner from "../ErrorBanner";
 import {
   COMPANY_DATA_CHANGED_EVENT,
-  getCompanyApplicationsToProcessCount,
   getCompanyConventionsToSignCount,
   getCompanyReportsToReviewCount,
   listMyConventions,
@@ -22,15 +21,18 @@ import {
   markCompanyNotificationRead,
 } from "../../services.company";
 import { countCompanyConventionActions } from "../../lib/conventionDocument";
+import { CompanyDataProvider, useCompanyData } from "./CompanyDataContext";
 
-const navigation = (conventionsToProcess, journalCount) => [
+const navigation = (conventionsToProcess, journalCount, applicationCounts) => [
   { to: "/company", label: "Accueil", icon: LayoutDashboard, end: true },
   { to: "/company/offres", label: "Mes offres", icon: BriefcaseBusiness },
   {
     to: "/company/candidatures",
     label: "Candidatures",
     icon: FileCheck2,
-    badge: getCompanyApplicationsToProcessCount(),
+    badge: applicationCounts
+      ? Object.values(applicationCounts).reduce((total, item) => total + item.toProcess, 0)
+      : undefined,
   },
   {
     to: "/company/conventions",
@@ -67,7 +69,8 @@ const notificationService = {
   markNotificationRead: markCompanyNotificationRead,
 };
 
-export default function CompanyLayout() {
+function CompanyLayoutContent() {
+  const { applicationCounts } = useCompanyData();
   const [conventionsToProcess, setConventionsToProcess] = useState(
     getCompanyConventionsToSignCount,
   );
@@ -116,11 +119,19 @@ export default function CompanyLayout() {
       )}
       <AppShell
         roleLabel="Entreprise"
-        navItems={navigation(conventionsToProcess, journalCount)}
+        navItems={navigation(conventionsToProcess, journalCount, Object.keys(applicationCounts).length ? applicationCounts : null)}
         profilePath="/company/profil"
         notificationRouteMap={notificationRouteMap}
         notificationService={notificationService}
       />
     </>
+  );
+}
+
+export default function CompanyLayout() {
+  return (
+    <CompanyDataProvider>
+      <CompanyLayoutContent />
+    </CompanyDataProvider>
   );
 }
