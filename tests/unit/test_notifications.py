@@ -216,3 +216,41 @@ def test_encoded_and_decoded_id(aws):
     assert "%23" in quote(b, safe="")
     assert read(token(ALICE), b)[1]["read"] is True  # decoded
     assert read(token(ALICE), quote(a, safe=""))[0] == 200  # still fine
+
+
+# --------------------------------------------------------------- mark all read
+def read_all(tok):
+    return call("POST /v1/notifications/read-all", tok)
+
+
+def test_read_all_marks_only_the_callers_unread_items(aws):
+    first, *_ = seed(aws, ALICE, 4)
+    aws.Table(TABLE).update_item(Key={"userId": ALICE, "sk": first}, UpdateExpression="SET #r = :t",
+                                 ExpressionAttributeNames={"#r": "read"},
+                                 ExpressionAttributeValues={":t": True})
+    bob = seed(aws, BOB, 2, prefix="b")
+    assert read_all(token(ALICE)) == (200, {"updated": 3})
+    assert all(i["read"] for i in list_(token(ALICE))[1]["items"])
+    for sk in bob:  # another user's items are never touched
+        assert aws.Table(TABLE).get_item(Key={"userId": BOB, "sk": sk})["Item"]["read"] is False
+
+
+def test_read_all_is_idempotent_and_creates_nothing(aws):
+    seed(aws, ALICE, 2)
+    assert read_all(token(ALICE)) == (200, {"updated": 2})
+    assert read_all(token(ALICE)) == (200, {"updated": 0})
+    assert read_all(token("nobody")) == (200, {"updated": 0})
+    assert aws.Table(TABLE).scan()["Count"] == 2  # no upsert for a user without notifications
+
+
+def test_read_all_keeps_the_other_attributes(aws):
+    sk = seed(aws, ALICE, 1)[0]
+    read_all(token(ALICE))
+    stored = aws.Table(TABLE).get_item(Key={"userId": ALICE, "sk": sk})["Item"]
+    assert stored["read"] is True and stored["ttl"] == 1_900_000_000 and stored["title"] == "title 0"
+
+
+def test_read_all_requires_authentication_and_is_open_to_every_role(aws):
+    assert read_all(None)[0] == 401
+    for role in ("ETU", "ENT", "ENS", "RESP", "ADM"):
+        assert read_all(token("u1", role)) == (200, {"updated": 0})

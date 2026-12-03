@@ -1,4 +1,5 @@
-"""applications Lambda: apply, list, company and student status changes."""
+"""applications Lambda: apply (with the snapshot fields), lists, status changes, company summary,
+candidate CV link and candidate profile (docs/schema.md 4.3, 5, 6 and 12.2)."""
 import base64
 import json
 
@@ -6,18 +7,24 @@ from boto3.dynamodb.conditions import Key
 from boto3.dynamodb.types import TypeSerializer
 from botocore.exceptions import ClientError
 
+from common.cv import CV_EXPIRES_IN, presigned_cv_url
 from common.db import client, now_iso, table, table_name
 from common.enums import ACTIVE_APPLICATION_STATUS, MAX_ACTIVE_APPLICATIONS
 from common.errors import BadRequest, Conflict, Forbidden, NotFound
 from common.response import Router
+from common.users import cv_info, plain, public_links
 from common.validate import as_enum
 
 router = Router()
 
 DEFAULT_LIMIT, MAX_LIMIT = 20, 100
 APPLICATION_FIELDS = (
-    "studentId", "offerId", "companyId", "status", "createdAt", "updatedAt", "viewedAt",
+    "studentId", "offerId", "companyId", "status",
+    "offerTitle", "companyName", "studentName", "specialty", "skills", "gouvernorat", "etab",
+    "cvAvailable", "createdAt", "updatedAt", "viewedAt",
 )
+PROFILE_ENDED_STATUS = ("REJECTED", "DECLINED", "WITHDRAWN")
+TO_PROCESS_STATUS = ("PENDING", "VIEWED")
 ACTIONS = ("in_progress", "accept", "reject", "confirm", "decline", "withdraw")
 # action -> (role allowed, statuses it may start from, resulting status)
 TRANSITIONS = {
@@ -41,8 +48,11 @@ def _to_dynamo(d):
 
 
 def public_application(item):
-    """Only the openapi Application fields."""
-    return {k: item[k] for k in APPLICATION_FIELDS if k in item}
+    """Only the openapi Application fields (never an e-mail or a phone: they are not stored)."""
+    out = {k: plain(item[k]) for k in APPLICATION_FIELDS if k in item}
+    out["skills"] = out.get("skills", [])  # DynamoDB cannot store an empty set
+    out["cvAvailable"] = bool(item.get("cvAvailable", False))  # legacy items
+    return out
 
 
 def _path(req, name):
@@ -59,7 +69,7 @@ def _app_key(student_id, offer_id):
 def _get_offer(offer_id):
     item = table("offers").get_item(Key={"offerId": offer_id}, ConsistentRead=True).get("Item")
     if not item:
-        raise NotFound("Offer not found")
+        raise NotFound("Offer not found", details={"reason": "OFFER_NOT_FOUND"})
     return item
 
 
@@ -67,8 +77,40 @@ def _get_application(student_id, offer_id):
     item = table("applications").get_item(
         Key=_app_key(student_id, offer_id), ConsistentRead=True).get("Item")
     if not item:
-        raise NotFound("Application not found")
+        raise NotFound("Application not found", details={"reason": "APPLICATION_NOT_FOUND"})
     return item
+
+
+def _get_user(user_id, message="User not found"):
+    item = table("users").get_item(Key={"userId": user_id}, ConsistentRead=True).get("Item")
+    if not item:
+        raise NotFound(message)
+    return item
+
+
+def _company_name_snapshot(offer):
+    """Offers.companyName; a legacy offer without it falls back to the company's Users item."""
+    name = offer.get("companyName")
+    if name:
+        return name
+    company = table("users").get_item(
+        Key={"userId": offer["companyId"]}, ConsistentRead=True).get("Item") or {}
+    return company.get("companyName")
+
+
+def _student_snapshot(student):
+    """Snapshot fields copied from the student's Users item. Never the e-mail or a phone."""
+    out = {}
+    name = f"{student.get('firstName', '')} {student.get('lastName', '')}".strip()
+    if name:
+        out["studentName"] = name
+    for field in ("specialty", "gouvernorat", "etab"):
+        if student.get(field):
+            out[field] = student[field]
+    if student.get("skills"):  # an empty set cannot be stored
+        out["skills"] = set(student["skills"])
+    out["cvAvailable"] = bool(student.get("cvUploadedAt"))
+    return out
 
 
 def _cancel_codes(err):
@@ -157,6 +199,7 @@ def apply_to_offer(req):
     offer = _get_offer(offer_id)
     if offer.get("status") != "OPEN":
         raise Conflict("Offer is not open", code="OFFER_NOT_OPEN")
+    student = _get_user(req.user_id)  # read just before the transaction (snapshot source)
 
     now = now_iso()
     item = {
@@ -164,9 +207,15 @@ def apply_to_offer(req):
         "offerId": offer_id,
         "companyId": offer["companyId"],
         "status": "PENDING",
+        **_student_snapshot(student),
         "createdAt": now,
         "updatedAt": now,
     }
+    if offer.get("title"):
+        item["offerTitle"] = offer["title"]
+    company_name = _company_name_snapshot(offer)
+    if company_name:
+        item["companyName"] = company_name
     try:
         client().transact_write_items(TransactItems=[
             {"Update": {
@@ -223,6 +272,106 @@ def list_offer_applications(req):
     items, cursor = _query_page(req, "offerId", offer_id, index="byOffer")
     items = [_mark_viewed(i) if i.get("status") == "PENDING" else i for i in items]
     return {"items": [public_application(i) for i in items], "nextCursor": cursor}
+
+
+# ------------------------------------------------------------------ summary
+@router.route("GET /v1/applications/summary", roles=("ENT",))
+def application_summary(req):
+    """Read-only counters: no Scan, no stored counter, no VIEWED update.
+
+    Offers.byCompany (all pages), then ONE Applications.byOffer Query per offer with Select COUNT and
+    a filter on PENDING / VIEWED: Count = toProcess, ScannedCount = total (summed over the pages).
+    """
+    offers = table("offers")
+    kwargs = {"IndexName": "byCompany", "KeyConditionExpression": Key("companyId").eq(req.user_id),
+              "ProjectionExpression": "offerId", "ScanIndexForward": False}
+    offer_ids = []
+    while True:
+        res = offers.query(**kwargs)
+        offer_ids.extend(i["offerId"] for i in res.get("Items", []))
+        if not res.get("LastEvaluatedKey"):
+            break
+        kwargs["ExclusiveStartKey"] = res["LastEvaluatedKey"]
+
+    values = {f":p{i}": s for i, s in enumerate(TO_PROCESS_STATUS)}
+    per_offer, to_process_total = [], 0
+    for offer_id in offer_ids:
+        total = to_process = 0
+        count_kwargs = {
+            "IndexName": "byOffer", "Select": "COUNT",
+            "KeyConditionExpression": Key("offerId").eq(offer_id),
+            "FilterExpression": f"#s IN ({', '.join(values)})",
+            "ExpressionAttributeNames": {"#s": "status"},
+            "ExpressionAttributeValues": values,
+        }
+        while True:
+            res = table("applications").query(**count_kwargs)
+            to_process += res.get("Count", 0)
+            total += res.get("ScannedCount", 0)
+            if not res.get("LastEvaluatedKey"):
+                break
+            count_kwargs["ExclusiveStartKey"] = res["LastEvaluatedKey"]
+        per_offer.append({"offerId": offer_id, "total": total, "toProcess": to_process})
+        to_process_total += to_process
+    return {"toProcessTotal": to_process_total, "perOffer": per_offer}
+
+
+# ------------------------------------------------------------- candidate CV
+@router.route("GET /v1/applications/{offerId}/{studentId}/cv-url", roles=("ENT",))
+def application_cv_url(req):
+    """Checks in order: offer exists and is the caller's, the student applied, the student has a CV
+    (read live from Users.cvUploadedAt). Any application status gives access (schema.md point 17)."""
+    offer_id, student_id = _path(req, "offerId"), _path(req, "studentId")
+    offer = _get_offer(offer_id)
+    if offer.get("companyId") != req.user_id:
+        raise Forbidden("This offer belongs to another company")
+    _get_application(student_id, offer_id)
+    student = table("users").get_item(Key={"userId": student_id}, ConsistentRead=True).get("Item")
+    if not student or not student.get("cvUploadedAt"):
+        raise NotFound("The candidate has no CV", code="CV_NOT_FOUND",
+                       details={"reason": "CV_NOT_FOUND"})
+    return {"url": presigned_cv_url(student_id), "expiresIn": CV_EXPIRES_IN}
+
+
+# -------------------------------------------------------- candidate profile
+@router.route("GET /v1/applications/{offerId}/{studentId}/profile", roles=("ENT",))
+def candidate_profile(req):
+    """GetItem Applications, GetItem Users, GetItem Reference (ETAB). No write of any kind.
+
+    The response is built from an explicit allow-list: the Users item is never copied or filtered.
+    """
+    offer_id, student_id = _path(req, "offerId"), _path(req, "studentId")
+    app = _get_application(student_id, offer_id)
+    if app.get("companyId") != req.user_id:
+        raise Forbidden("This application belongs to another company")
+    status = app.get("status")
+    if status in PROFILE_ENDED_STATUS:
+        raise Forbidden("Profile access ended with this application",
+                        code="PROFILE_ACCESS_ENDED", details={"status": status})
+    student = table("users").get_item(Key={"userId": student_id}, ConsistentRead=True).get("Item")
+    if not student:
+        raise NotFound("Student not found", details={"reason": "STUDENT_NOT_FOUND"})
+
+    out = {
+        "studentId": student_id,
+        "firstName": student.get("firstName", ""),
+        "lastName": student.get("lastName", ""),
+        "etab": student.get("etab", ""),
+    }
+    if student.get("etab"):
+        etab = table("reference").get_item(
+            Key={"type": "ETAB", "id": student["etab"]}, ConsistentRead=True).get("Item")
+        if etab and etab.get("name"):
+            out["institutionName"] = etab["name"]
+    for field in ("department", "specialty", "gouvernorat"):
+        if student.get(field):
+            out[field] = student[field]
+    out["skills"] = sorted(student.get("skills") or [])
+    out["bio"] = student.get("bio") or ""
+    out["links"] = public_links(student)
+    out["cv"] = cv_info(student)
+    out["application"] = {"status": status, "createdAt": app.get("createdAt")}
+    return out
 
 
 # ------------------------------------------------------------ status change

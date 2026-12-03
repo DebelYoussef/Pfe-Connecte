@@ -6,6 +6,9 @@
 200 students, 40 companies, 30 teachers, 2 responsables, 1 admin, 120 offers,
 100 archived subjects, 3 institutions with templates and settings.
 Every user has gsiAll = "ALL" (partition key of the Users.allByCreatedAt index).
+Offers carry companyName (copied from the seeded company) and workMode (ONSITE, HYBRID, REMOTE in
+turn). Some users carry a bio and links; a few students also have a skills list as always. No CV file
+and no cv* attribute is seeded (a CV is uploaded through the API: Users.cvUploadedAt decides).
 Institut C (ETAB3) has no responsable and its department GENIE has no specialty, so the admin
 warnings can be tested: run_config_health opens INSTITUTION_WITHOUT_RESPONSABLE#ETAB3 and
 DEPARTMENT_WITHOUT_SPECIALTY#ETAB3#GENIE.
@@ -34,6 +37,13 @@ DEPARTMENTS = {"INFO": "Informatique", "TELECOM": "Télécommunications"}
 EMPTY_DEPARTMENTS = {"ETAB3": {"GENIE": "Génie civil"}}  # no specialty
 SPECIALTIES = ["Génie logiciel", "Réseaux", "Data science", "Systèmes embarqués"]
 GOUVERNORATS = ["Tunis", "Sousse", "Sfax", "Monastir", "Nabeul", "Gabès", "Gafsa", "Bizerte"]
+WORK_MODES = ["ONSITE", "HYBRID", "REMOTE"]
+BIOS = [
+    "Étudiant en dernière année, passionné par le développement logiciel et le cloud.",
+    "À la recherche d'un stage de fin d'études en data ou en DevOps.",
+    "Curieux et rigoureux, j'aime les projets d'équipe et les défis techniques.",
+    "Intéressé par l'IoT et les systèmes embarqués, avec une première expérience en projet de groupe.",
+]
 SKILLS = ["python", "java", "aws", "docker", "react", "sql", "spring", "linux", "kubernetes",
           "django", "typescript", "git", "mongodb", "c++", "iot", "networking", "tensorflow",
           "pandas", "node", "angular"]
@@ -71,21 +81,35 @@ def build(password_hash):
         accounts.setdefault(role, email)
         return item
 
-    user("admin", 1, "ADM", firstName="Admin", lastName="Demo")
+    user("admin", 1, "ADM", firstName="Admin", lastName="Demo",
+         bio="Administrateur de la plateforme PFE Connect.")
     for n, etab in enumerate(etab_ids, 1):
-        user("resp", n, "RESP", etab=etab, firstName="Responsable", lastName=f"{n}")
+        user("resp", n, "RESP", etab=etab, firstName="Responsable", lastName=f"{n}",
+             **({"bio": "Responsable des stages de l'établissement."} if n == 1 else {}))
     for i in range(1, 31):
+        extra = {"bio": "Enseignant encadrant en génie logiciel.",
+                 "links": {"linkedin": f"https://www.linkedin.com/in/enseignant-{i}"}} if i <= 2 else {}
         user("ens", i, "ENS", etab=etab_ids[i % 2], firstName="Enseignant", lastName=f"{i}",
-             expertise=set(rng.sample(SKILLS, 3)))
-    companies = [user("ent", i, "ENT", companyName=f"Entreprise {i}", lastName=f"{i}")
+             expertise=set(rng.sample(SKILLS, 3)), **extra)
+    companies = [user("ent", i, "ENT", companyName=f"Entreprise {i}", lastName=f"{i}",
+                      **({"bio": f"Entreprise {i}, acteur du numérique en Tunisie.",
+                          "links": {"portfolio": f"https://entreprise{i}.example.com"}}
+                         if i <= 3 else {}))
                  for i in range(1, 41)]
     for i in range(1, 201):
         etab = etab_ids[i % 2]
+        extra = {}
+        if i % 10 == 0:  # 20 students with a bio and links (no CV: uploaded through the API)
+            extra["bio"] = BIOS[(i // 10) % len(BIOS)]
+            extra["links"] = {"linkedin": f"https://www.linkedin.com/in/etudiant-{i}",
+                              "github": f"https://github.com/etudiant-{i}"}
+            if i % 20 == 0:
+                extra["links"]["portfolio"] = f"https://etudiant{i}.example.com"
         user("etu", i, "ETU", etab=etab, firstName="Etudiant", lastName=f"{i}",
              department=rng.choice(list(DEPARTMENTS)),
              specialty=specialty_code(rng.choice(SPECIALTIES)),
              skills={normalize(s) for s in rng.sample(SKILLS, rng.randint(3, 5))},
-             gouvernorat=rng.choice(GOUVERNORATS), activeCount=0, sansStageEtab=etab)
+             gouvernorat=rng.choice(GOUVERNORATS), activeCount=0, sansStageEtab=etab, **extra)
 
     for n in range(120):
         company = companies[n % 40]
@@ -97,6 +121,7 @@ def build(password_hash):
             "title": f"{rng.choice(DOMAINS)} {rng.choice(SECTORS)}",
             "description": f"Stage de fin d'études autour de {', '.join(skills)}.",
             "keywords": set(skills[:3]), "skills": set(skills), "gouvernorat": gouv,
+            "companyName": company["companyName"], "workMode": WORK_MODES[n % len(WORK_MODES)],
             "durationWeeks": rng.choice([12, 16, 20]), "status": "OPEN",
             "gouvernoratCreatedAt": f"{gouv}#{created}",
             "similar": [], "createdAt": created})
@@ -153,7 +178,8 @@ if __name__ == "__main__":
     print("\nAdmin warnings to expect after run_config_health (2 issues, 1 notification each per admin):")
     print("  INSTITUTION_WITHOUT_RESPONSABLE#ETAB3")
     print("  DEPARTMENT_WITHOUT_SPECIALTY#ETAB3#GENIE")
-    print("\nREMINDER: the Users table gained 2 GSIs (byRole, allByCreatedAt) and gsiAll: "
+    print("\nREMINDER: the Users table gained 2 GSIs (byRole, allByCreatedAt) and gsiAll, Reports gained "
+          "byCompany and byTeacher, and the four Conventions indexes now project INCLUDE: "
           "existing tables need teardown, deploy, seed.")
     print(f"\nTest accounts (password: {PASSWORD})")
     for role, email in accounts.items():

@@ -46,6 +46,16 @@ def jwt_secret():
 
 
 # ---------------------------------------------------------------- tables
+def projection(gsi, table_keys):
+    """ALL, or INCLUDE (schema.md 4.4: the Conventions indexes). Table and index keys are projected
+    by DynamoDB itself, so they are left out of NonKeyAttributes."""
+    if not gsi.get("include"):
+        return {"ProjectionType": "ALL"}
+    keys = table_keys | {gsi["hash"][0], gsi["range"][0] if gsi["range"] else None}
+    return {"ProjectionType": "INCLUDE",
+            "NonKeyAttributes": [a for a in gsi["include"] if a not in keys]}
+
+
 def ensure_tables():
     print("Tables")
     ddb = aws("dynamodb")
@@ -71,10 +81,11 @@ def ensure_tables():
         kwargs = {"TableName": name, "BillingMode": "PAY_PER_REQUEST",
                   "KeySchema": key_schema(spec["hash"], spec["range"])}
         if spec["gsis"]:
+            table_keys = {spec["hash"][0], spec["range"][0] if spec["range"] else None}
             kwargs["GlobalSecondaryIndexes"] = [{
                 "IndexName": g["name"],
                 "KeySchema": key_schema(g["hash"], g["range"]),
-                "Projection": {"ProjectionType": "ALL"},
+                "Projection": projection(g, table_keys),
             } for g in spec["gsis"]]
         kwargs["AttributeDefinitions"] = [
             {"AttributeName": n, "AttributeType": t} for n, t in attrs.items()]
@@ -118,6 +129,11 @@ def ensure_buckets():
     # browser uploads of reports with presigned PUT URLs
     s3.put_bucket_cors(Bucket=names["reports"], CORSConfiguration={"CORSRules": [{
         "AllowedMethods": ["PUT", "GET"], "AllowedOrigins": ["*"],
+        "AllowedHeaders": ["*"], "MaxAgeSeconds": 3000}]})
+    # documents bucket (schema.md 12.1, 12.5): student CVs under cvs/ are uploaded with a presigned
+    # POST and read inline in the app with a presigned GET
+    s3.put_bucket_cors(Bucket=names["conventions"], CORSConfiguration={"CORSRules": [{
+        "AllowedMethods": ["POST", "GET"], "AllowedOrigins": ["*"],
         "AllowedHeaders": ["*"], "MaxAgeSeconds": 3000}]})
     save_outputs(buckets=names, account=ACCOUNT, region=C.REGION)
 

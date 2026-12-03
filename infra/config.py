@@ -22,9 +22,21 @@ def _t(hash_key, range_key=None, hash_type="S", range_type="S", gsis=()):
             "gsis": list(gsis)}
 
 
-def _g(name, hash_key, range_key=None):
+def _g(name, hash_key, range_key=None, include=None):
+    """include=None: projection ALL. include=[...]: projection INCLUDE with those attributes."""
     return {"name": name, "hash": (hash_key, "S"),
-            "range": (range_key, "S") if range_key else None}
+            "range": (range_key, "S") if range_key else None,
+            "include": list(include) if include else None}
+
+
+# schema.md 4.4: the four Conventions indexes project the summary attributes only (never
+# templateSnapshot or values). The keys of the table and of the index are projected automatically.
+CONVENTION_SUMMARY = (
+    "studentId", "companyId", "offerId", "etab", "studentName", "companyName", "offerTitle",
+    "state", "templateVersion", "completion", "documentHash", "frozenHash", "frozenAt",
+    "signatures", "finalSha256", "shortRef", "currentActorId", "stepSince", "rejectionReason",
+    "noSupervisorEtab", "approvedAt", "createdAt",
+)
 
 
 TABLES = {
@@ -43,10 +55,10 @@ TABLES = {
         _g("byOffer", "offerId", "studentId"),
     ]),
     "Conventions": _t("conventionId", gsis=[
-        _g("byCompany", "companyId"),
-        _g("pendingByActor", "currentActorId", "stepSince"),
-        _g("stuckByEtab", "etab", "stepSince"),
-        _g("noSupervisor", "noSupervisorEtab", "approvedAt"),
+        _g("byCompany", "companyId", include=CONVENTION_SUMMARY),
+        _g("pendingByActor", "currentActorId", "stepSince", include=CONVENTION_SUMMARY),
+        _g("stuckByEtab", "etab", "stepSince", include=CONVENTION_SUMMARY),
+        _g("noSupervisor", "noSupervisorEtab", "approvedAt", include=CONVENTION_SUMMARY),
     ]),
     # sk = "<timestamp>#<type>"
     "ConventionEvents": _t("conventionId", "sk"),
@@ -57,6 +69,8 @@ TABLES = {
     "Reports": _t("studentId", "version", range_type="N", gsis=[
         _g("pendingForCompany", "pendingCompanyId", "submittedAt"),
         _g("pendingForTeacher", "pendingTeacherId", "submittedAt"),
+        _g("byCompany", "companyId", "submittedAt"),  # scope=all, latest version per student
+        _g("byTeacher", "teacherId", "submittedAt"),
     ]),
     # sk = "<createdAt>#<id>"
     "Notifications": _t("userId", "sk"),

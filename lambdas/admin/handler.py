@@ -14,6 +14,7 @@ import datetime
 import json
 import os
 import re
+from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 from urllib.parse import unquote
 
@@ -535,9 +536,49 @@ def _list_reference(req, type_, convert, prefix=None, extra_allowed=()):
 
 
 # --- institutions
+def _institution_counts(etabs):
+    """{etab: {departments, specialties, responsables, teachers, students}} with Select COUNT.
+
+    Five queries per institution, no Scan, no stored counter (schema.md section 5):
+      departments  Reference, type = DEPARTMENT, id begins_with "{etab}#"
+      specialties  Reference, type = SPECIALTY,  id begins_with "{etab}#"  (ids are {etab}#{dept}#{code})
+      responsables / teachers / students   Users.byEtabRole, etab = :e AND role = RESP / ENS / ETU
+    Run in parallel on the low-level client of the shared resource (thread-safe); the Table objects
+    are created here, in the calling thread.
+    """
+    reference, users = table("reference"), table("users")
+    jobs = {}
+    for etab in etabs:
+        prefix = f"{etab}#"
+        jobs[(etab, "departments")] = (reference, {
+            "KeyConditionExpression": Key("type").eq("DEPARTMENT") & Key("id").begins_with(prefix),
+            "ConsistentRead": True})
+        jobs[(etab, "specialties")] = (reference, {
+            "KeyConditionExpression": Key("type").eq("SPECIALTY") & Key("id").begins_with(prefix),
+            "ConsistentRead": True})
+        for name, role in (("responsables", "RESP"), ("teachers", "ENS"), ("students", "ETU")):
+            jobs[(etab, name)] = (users, {
+                "IndexName": "byEtabRole",
+                "KeyConditionExpression": Key("etab").eq(etab) & Key("role").eq(role)})
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        futures = {key: pool.submit(_count, tbl, **kwargs) for key, (tbl, kwargs) in jobs.items()}
+        results = {key: future.result() for key, future in futures.items()}
+    return {etab: {name: results[(etab, name)]
+                   for name in ("departments", "specialties", "responsables", "teachers", "students")}
+            for etab in etabs}
+
+
 @router.route("GET /v1/admin/institutions", roles=ADM)
 def list_institutions(req):
-    return _list_reference(req, "ETAB", _institution)
+    include = req.query.get("include")
+    if include not in (None, "", "counts"):
+        raise BadRequest("include must be counts", details={"field": "include"})
+    page = _list_reference(req, "ETAB", _institution, extra_allowed=("include",))
+    if include == "counts" and page["items"]:
+        counts = _institution_counts([i["id"] for i in page["items"]])
+        for item in page["items"]:
+            item["counts"] = counts[item["id"]]
+    return page
 
 
 @router.route("POST /v1/admin/institutions", roles=ADM)

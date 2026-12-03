@@ -2,6 +2,7 @@
 
 ROLES = ("ETU", "ENT", "ENS", "RESP", "ADM")
 OFFER_STATUS = ("OPEN", "CLOSED", "FILLED")
+WORK_MODE = ("ONSITE", "HYBRID", "REMOTE")  # legacy offers without the attribute read as ONSITE
 APPLICATION_STATUS = (
     "PENDING", "VIEWED", "IN_PROGRESS", "ACCEPTED",
     "REJECTED", "CONFIRMED", "DECLINED", "WITHDRAWN",
