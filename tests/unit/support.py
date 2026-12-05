@@ -1,8 +1,10 @@
-"""Helpers for the tests that need the whole stack (profile, CV, candidate profile, infra).
+"""The single home of the shared test helpers, constants and fixtures.
 
 `stack` creates the tables and buckets with the REAL infra/deploy.py inside moto's mock_aws, so the
-indexes and CORS rules under test are the ones that get deployed. Test modules import what they
-need explicitly: `from support import stack, invoke, store_user`.
+indexes and CORS rules under test are the ones that get deployed; `ddb` (low-level client) and
+`calls` (Query recorder) are built on it. conftest.py only puts lambdas/ on sys.path: every test
+module imports what it needs explicitly, fixtures included:
+`from support import stack, invoke, call, token_for, ddb, calls`.
 """
 import importlib
 import importlib.util
@@ -14,6 +16,7 @@ import sys
 import pytest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
+INFRA = ROOT / "infra"
 for _entry in (str(ROOT / "lambdas"), str(ROOT / "infra")):
     if _entry not in sys.path:
         sys.path.insert(0, _entry)
@@ -22,6 +25,8 @@ os.environ.setdefault("AWS_DEFAULT_REGION", "us-east-1")
 os.environ.setdefault("AWS_REGION", "us-east-1")
 os.environ.setdefault("AWS_ACCESS_KEY_ID", "testing")
 os.environ.setdefault("AWS_SECRET_ACCESS_KEY", "testing")
+os.environ.setdefault("AWS_SESSION_TOKEN", "testing")
+os.environ.setdefault("JWT_SECRET", "test-secret")  # module-level tokens are signed at import
 
 import boto3  # noqa: E402
 from moto import mock_aws  # noqa: E402
@@ -34,14 +39,19 @@ PDF_BYTES = b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\ntrailer\n<< /Root
 _MODULES = {}
 
 
+def load_handler(module_name, directory):
+    """Import lambdas/<directory>/handler.py as a fresh module (every Lambda has a handler.py)."""
+    spec = importlib.util.spec_from_file_location(
+        module_name, ROOT / "lambdas" / directory / "handler.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def handler_module(name):
-    """lambdas/<name>/handler.py under a unique module name (every Lambda has a handler.py)."""
+    """Cached load_handler for tests that only need the module once."""
     if name not in _MODULES:
-        spec = importlib.util.spec_from_file_location(
-            f"support_{name}_handler", ROOT / "lambdas" / name / "handler.py")
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        _MODULES[name] = module
+        _MODULES[name] = load_handler(f"support_{name}_handler", name)
     return _MODULES[name]
 
 
@@ -68,30 +78,55 @@ def stack(monkeypatch, tmp_path):
         db._client = None
 
 
+@pytest.fixture
+def ddb(stack):
+    """Low-level DynamoDB client on the tables created by `stack` (import both in the test module)."""
+    return boto3.client("dynamodb")
+
+
+@pytest.fixture
+def calls(monkeypatch):
+    """Every DynamoDB Query made during the test, as (table name, index name or None)."""
+    import botocore.client
+    recorded = []
+    real = botocore.client.BaseClient._make_api_call
+
+    def spy(self, operation_name, api_params):
+        if operation_name == "Query":
+            recorded.append((api_params["TableName"], api_params.get("IndexName")))
+        return real(self, operation_name, api_params)
+
+    monkeypatch.setattr(botocore.client.BaseClient, "_make_api_call", spy)
+    return recorded
+
+
 # ------------------------------------------------------------------ requests
-def bearer(user_id, role, etab=None):
+def token_for(user_id, role, etab=None):
     claims = {"sub": user_id, "role": role}
     if etab:
         claims["etab"] = etab
     return authlib.sign_token(claims)
 
 
-def invoke(module, route_key, user=None, body=None, path=None, query=None):
-    """Call a handler like API Gateway does. user = (userId, role). Returns (status, json)."""
-    headers = {}
-    if user:
-        headers["authorization"] = f"Bearer {bearer(*user)}"
+def call(module, route_key, body=None, token=None, query=None, path=None, ip=None):
+    """Call a handler like API Gateway does. Returns (status, json or None for an empty body)."""
     event = {
         "routeKey": route_key,
-        "headers": headers,
-        "pathParameters": path or {},
+        "headers": {"authorization": f"Bearer {token}"} if token else {},
+        "pathParameters": path,
         "queryStringParameters": query or None,
-        "requestContext": {"requestId": "req-1"},
+        "requestContext": {"requestId": "r1", "http": {"sourceIp": ip}},
         "body": json.dumps(body) if body is not None else None,
     }
     res = module.handler(event, None)
     raw = res.get("body") or ""
     return res["statusCode"], (json.loads(raw) if raw else None)
+
+
+def invoke(module, route_key, user=None, body=None, path=None, query=None):
+    """`call` for a (userId, role) tuple instead of a token."""
+    token = token_for(*user) if user else None
+    return call(module, route_key, body, token, query, path or {})
 
 
 # ---------------------------------------------------------------------- data

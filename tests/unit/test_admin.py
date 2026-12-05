@@ -6,7 +6,7 @@ import sys
 import boto3
 import pytest
 
-from conftest import C, INFRA, call, load_handler, token_for
+from support import C, INFRA, call, calls, ddb, load_handler, stack, token_for  # noqa: F401
 from common import auth as authlib
 from common.config_health import run_config_health
 

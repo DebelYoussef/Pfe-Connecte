@@ -32,9 +32,8 @@ def _g(name, hash_key, range_key=None, include=None):
 # schema.md 4.4: the four Conventions indexes project the summary attributes only (never
 # templateSnapshot or values). The keys of the table and of the index are projected automatically.
 CONVENTION_SUMMARY = (
-    "studentId", "companyId", "offerId", "etab", "studentName", "companyName", "offerTitle",
-    "state", "templateVersion", "completion", "documentHash", "frozenHash", "frozenAt",
-    "signatures", "finalSha256", "shortRef", "currentActorId", "stepSince", "rejectionReason",
+    "studentId", "offerId", "etab", "studentName", "companyName", "offerTitle", "state",
+    "completion", "documentHash", "shortRef", "currentActorId", "stepSince", "rejectionReason",
     "noSupervisorEtab", "approvedAt", "createdAt",
 )
 
