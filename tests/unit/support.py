@@ -191,3 +191,41 @@ def walk_keys(value):
     elif isinstance(value, list):
         for inner in value:
             yield from walk_keys(inner)
+
+
+# ------------------------------------------------------------------ conventions
+def store_convention_reference(etab="ETAB1", institution="Institut A"):
+    """Reference data a convention needs: institution, department and specialty NAMES (AUTO values),
+    SETTINGS and the seed template as version 1 (Appendix A of docs/schema.md)."""
+    seed = importlib.import_module("seed")
+    ref = table_of("reference")
+    for item in (
+            {"type": "ETAB", "id": etab, "name": institution},
+            {"type": "DEPARTMENT", "id": f"{etab}#INFO", "name": "Informatique"},
+            {"type": "SPECIALTY", "id": f"{etab}#INFO#genie-logiciel", "name": "Génie logiciel"},
+            {"type": "SETTINGS", "id": etab, "deadline": "2027-02-15", "deadlineEnabled": True,
+             "templateVersion": 1},
+            {"type": "CONV_TEMPLATE", "id": f"{etab}#v1", "version": 1,
+             "structure": seed.default_template(), "createdAt": "2026-09-01T00:00:00Z"}):
+        ref.put_item(Item=item)
+
+
+def open_convention(student_id="stu-1", company_id="comp-1", offer_id="off-1", etab="ETAB1",
+                    company_name="Entreprise 1", reference=True):
+    """A real convention: student, company, offer, an ACCEPTED application, then the `confirm` action
+    of the applications handler. Returns the stored Conventions item."""
+    if reference:
+        store_convention_reference(etab)
+    store_student(student_id, etab=etab, email="sara@pfe.test", activeCount=1)
+    store_user(company_id, "ENT", companyName=company_name, firstName="Karim", lastName="Mansour",
+               email="contact@entreprise.test")
+    store_offer(offer_id, company_id, title="Plateforme cloud", companyName=company_name,
+                workMode="HYBRID")
+    store_application(student_id, offer_id, company_id, "ACCEPTED", studentName="Sara Ben Ali",
+                      companyName=company_name, offerTitle="Plateforme cloud")
+    status, body = invoke(handler_module("applications"),
+                          "PATCH /v1/applications/{offerId}/{studentId}", (student_id, "ETU", etab),
+                          {"action": "confirm"}, {"offerId": offer_id, "studentId": student_id})
+    assert status == 200, body
+    user = read_item("users", userId=student_id)
+    return read_item("conventions", conventionId=user["conventionId"])

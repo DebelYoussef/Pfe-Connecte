@@ -35,9 +35,11 @@ def test_tables_and_indexes_match_schema_md():
         else:
             assert spec["range"] is None, name
         documented = {m.group(1): (m.group(2), m.group(3)) for m in GSI_ROW.finditer(text)}
+        proposed = set(C.PROPOSED_GSIS.get(name, ()))  # not in schema.md yet, see config.py
         actual = {g["name"]: (g["hash"][0], g["range"][0] if g["range"] else None)
-                  for g in spec["gsis"]}
+                  for g in spec["gsis"] if g["name"] not in proposed}
         assert actual == documented, name
+        assert proposed <= {g["name"] for g in spec["gsis"]}, name
     assert seen == set(C.TABLES)
 
 
@@ -130,3 +132,42 @@ def test_seed_writes_into_the_deployed_tables_twice_without_duplicates(stack):
     ref = read_item("reference", type="EMAIL", id="etu36@pfe.test")
     student = read_item("users", userId=ref["userId"])
     assert student["activeCount"] == 0 and "cvUploadedAt" not in student
+
+
+def test_seed_writes_the_structured_template_and_settings_for_every_institution(stack):
+    from common import convention_doc
+    seed = seed_module()
+    items, _ = seed.build(FAST_HASH)
+    ref = items["Reference"]
+    etabs = {r["id"] for r in ref if r["type"] == "ETAB"}
+    assert etabs == {"ETAB1", "ETAB2", "ETAB3"}
+    appendix = SCHEMA[SCHEMA.index("## Appendix A"):]
+    expected = __import__("json").loads(re.search(r"```json\n(.*?)```", appendix, re.S).group(1))
+    for etab in etabs:
+        template = next(r for r in ref if r["type"] == "CONV_TEMPLATE" and r["id"] == f"{etab}#v1")
+        assert template["version"] == 1 and template["createdAt"] and "text" not in template
+        assert template["structure"] == expected  # Appendix A of schema.md, nothing else
+        assert convention_doc.validate_template(template["structure"]) == {}
+        settings = next(r for r in ref if r["type"] == "SETTINGS" and r["id"] == etab)
+        assert settings["templateVersion"] == 1 and "deadline" in settings
+        assert isinstance(settings["deadlineEnabled"], bool)
+    assert [r for r in ref if r["type"] == "CONV_TEMPLATE"].__len__() == 3
+    assert seed.default_template() is not seed.default_template()  # never a shared object
+    assert items["Conventions"] == []
+
+
+def test_proposed_index_and_enums_follow_the_contract():
+    assert [g["name"] for g in C.TABLES["Conventions"]["gsis"]][-1] == "byEtab"
+    for gsi in C.TABLES["Conventions"]["gsis"]:
+        assert {"companyId", "templateVersion", "signatures"} <= set(gsi["include"]) | {
+            gsi["hash"][0]}
+    import yaml
+    from common import enums
+    spec = yaml.safe_load((ROOT / "docs" / "openapi.yaml").read_text())["components"]["schemas"]
+    assert tuple(spec["AutoBinding"]["enum"]) == enums.AUTO_BINDING
+    assert set(spec["TemplateFieldType"]["enum"]) == set(enums.TEMPLATE_FIELD_TYPE)
+    assert tuple(spec["TemplateFieldSource"]["enum"]) == enums.TEMPLATE_FIELD_SOURCE
+    assert tuple(spec["SignatoryRole"]["enum"]) == enums.SIGNATORY_ROLE
+    assert tuple(spec["ConventionEventType"]["enum"]) == enums.CONVENTION_EVENT
+    assert tuple(spec["ConventionPdfKind"]["enum"] if "ConventionPdfKind" in spec
+                 else enums.CONVENTION_PDF_KIND) == enums.CONVENTION_PDF_KIND

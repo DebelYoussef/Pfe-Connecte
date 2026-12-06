@@ -29,13 +29,21 @@ def _g(name, hash_key, range_key=None, include=None):
             "include": list(include) if include else None}
 
 
-# schema.md 4.4: the four Conventions indexes project the summary attributes only (never
-# templateSnapshot or values). The keys of the table and of the index are projected automatically.
+# schema.md 4.4: the Conventions indexes project a summary (never templateSnapshot or values: a field
+# update must not rewrite the 30 KB snapshot into the indexes). The keys of the table and of the index
+# are projected automatically. DynamoDB allows at most 20 non-key attributes per index (100 per table,
+# moto does not check it: test_infra_config does).
+# The list of 4.4 leaves out companyId, templateVersion and signatures, which openapi.yaml marks as
+# required in listConventions: they are projected here. To stay within 20, frozenHash, frozenAt and
+# finalSha256 (optional in the API) are NOT projected: list items do not carry them, getConvention does.
 CONVENTION_SUMMARY = (
-    "studentId", "offerId", "etab", "studentName", "companyName", "offerTitle", "state",
-    "completion", "documentHash", "shortRef", "currentActorId", "stepSince", "rejectionReason",
-    "noSupervisorEtab", "approvedAt", "createdAt",
+    "studentId", "companyId", "offerId", "etab", "studentName", "companyName", "offerTitle", "state",
+    "templateVersion", "completion", "documentHash", "signatures", "shortRef", "currentActorId",
+    "stepSince", "rejectionReason", "approvedAt", "createdAt",
 )
+# Indexes that docs/schema.md does not document yet (proposed, see the report). test_infra_config
+# accepts exactly these on top of the documented ones.
+PROPOSED_GSIS = {"Conventions": ("byEtab",)}
 
 
 TABLES = {
@@ -58,6 +66,11 @@ TABLES = {
         _g("pendingByActor", "currentActorId", "stepSince", include=CONVENTION_SUMMARY),
         _g("stuckByEtab", "etab", "stepSince", include=CONVENTION_SUMMARY),
         _g("noSupervisor", "noSupervisorEtab", "approvedAt", include=CONVENTION_SUMMARY),
+        # PROPOSED: every convention of an institution, whatever its state (the responsable's
+        # "all conventions" list). The contract has no access path for it: pendingByActor holds only
+        # DRAFT and SIGNED_COMPANY, stuckByEtab only the non-approved ones, noSupervisor only the
+        # approved ones without supervisor.
+        _g("byEtab", "etab", "createdAt", include=CONVENTION_SUMMARY),
     ]),
     # sk = "<timestamp>#<type>"
     "ConventionEvents": _t("conventionId", "sk"),

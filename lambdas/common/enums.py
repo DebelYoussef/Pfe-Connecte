@@ -10,7 +10,20 @@ APPLICATION_STATUS = (
 ACTIVE_APPLICATION_STATUS = ("PENDING", "VIEWED", "IN_PROGRESS", "ACCEPTED")
 MAX_ACTIVE_APPLICATIONS = 5
 CONVENTION_STATE = ("DRAFT", "SUBMITTED", "SIGNED_STUDENT", "SIGNED_COMPANY", "APPROVED")
-CONVENTION_EVENT = ("SUBMITTED", "SIGNED", "REJECTED", "RESUBMITTED", "APPROVED")
+CONVENTION_EVENT = (
+    "SUBMITTED", "FIELDS_UPDATED", "SIGNED", "REJECTED", "MODIFIED", "CORRECTED",
+    "RESUBMITTED", "APPROVED",
+)
+TEMPLATE_FIELD_TYPE = ("text", "email", "phone", "date", "number", "textarea")  # lowercase, as in the API
+TEMPLATE_FIELD_SOURCE = ("STATIC", "AUTO", "STUDENT", "COMPANY")
+AUTO_BINDING = (
+    "student.fullName", "student.firstName", "student.lastName", "student.email",
+    "student.specialty", "student.department", "student.gouvernorat", "institution.name",
+    "company.name", "company.contactName", "company.email",
+    "offer.title", "offer.durationWeeks", "offer.gouvernorat", "offer.workMode",
+)
+SIGNATORY_ROLE = ("ETU", "ENT", "RESP")  # signature order
+CONVENTION_PDF_KIND = ("FINAL", "PREVIEW")
 SUPERVISION_STATUS = ("REQUESTED", "ACCEPTED", "DECLINED", "ASSIGNED")
 REPORT_STATUS = ("UNDER_REVIEW", "CHANGES_REQUESTED", "VALIDATED")
 REPORT_DECISION = ("APPROVED", "CHANGES_REQUESTED")

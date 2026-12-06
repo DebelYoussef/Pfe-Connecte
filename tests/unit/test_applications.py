@@ -247,7 +247,7 @@ def test_invalid_transition_is_409(env):
     assert active_count() == 1
 
 
-def test_company_progression_and_confirm_not_handled(env):
+def test_company_progression_to_accepted(env):
     add_offer("o1")
     seed_application("o1", "VIEWED", active_count=1)
     status, body = patch(env, "o1", STUDENT, "in_progress", COMPANY, "ENT")
@@ -255,7 +255,6 @@ def test_company_progression_and_confirm_not_handled(env):
     status, body = patch(env, "o1", STUDENT, "accept", COMPANY, "ENT")
     assert status == 200 and body["status"] == "ACCEPTED"
     assert active_count() == 1  # still active
-    assert patch(env, "o1", STUDENT, "confirm", STUDENT, "ETU")[0] == 400
     assert stored_status("o1") == "ACCEPTED"
 
 

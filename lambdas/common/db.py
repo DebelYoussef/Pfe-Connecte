@@ -59,3 +59,9 @@ def new_id():
 
 def now_iso():
     return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def now_iso_ms():
+    """UTC timestamp with milliseconds, for the sort key of ConventionEvents (schema 4.5)."""
+    now = datetime.datetime.now(datetime.timezone.utc)
+    return now.strftime("%Y-%m-%dT%H:%M:%S.") + f"{now.microsecond // 1000:03d}Z"

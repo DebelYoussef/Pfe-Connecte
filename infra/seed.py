@@ -4,7 +4,9 @@
   python infra/seed.py --dry-run   # only print counts
 
 200 students, 40 companies, 30 teachers, 2 responsables, 1 admin, 120 offers,
-100 archived subjects, 3 institutions with templates and settings.
+100 archived subjects, 3 institutions, each with the structured convention template version 1
+(Appendix A of docs/schema.md, Reference CONV_TEMPLATE "{etab}#v1") and its SETTINGS item
+{deadline, deadlineEnabled, templateVersion = 1}. No convention is seeded: they are created through the API.
 Every user has gsiAll = "ALL" (partition key of the Users.allByCreatedAt index).
 Offers carry companyName (copied from the seeded company) and workMode (ONSITE, HYBRID, REMOTE in
 turn). Some users carry a bio and links; a few students also have a skills list as always. No CV file
@@ -52,9 +54,107 @@ DOMAINS = ["Application web", "Pipeline de données", "Plateforme cloud", "Syst�
            "Chatbot"]
 SECTORS = ["de santé", "bancaire", "e-commerce", "logistique", "éducation", "agricole",
            "touristique", "industriel"]
-TEMPLATE = ("CONVENTION DE STAGE\n\nEntre {{etab}}, l'étudiant {{student}} et l'entreprise "
-            "{{company}}, pour le sujet « {{subject}} », du {{startDate}} au {{endDate}} "
-            "({{durationWeeks}} semaines).")
+def _field(key, label, type_, source, required=False, sensitive=False, **extra):
+    """One template field, written the way Appendix A of docs/schema.md writes it."""
+    return {"key": key, "label": label, "type": type_, "source": source, "required": required,
+            "sensitive": sensitive, **extra}
+
+
+def default_template():
+    """Appendix A of docs/schema.md: the structured template, version 1, for every institution.
+
+    It is the exact body of PUT /v1/templates/convention (ConventionTemplateInput): 5 required STUDENT
+    and 13 required COMPANY fields. The 12 articles, the header lines, the footer metadata and the
+    institution's STATIC values are placeholders that the team and each responsable replace (no legal
+    text is invented here). A fresh structure at every call: nobody shares a mutable object.
+    """
+    return {
+        "header": {"lines": [
+            "République Tunisienne",
+            "Ministère de l'Enseignement Supérieur et de la Recherche Scientifique",
+            "[Nom de l'établissement]",
+        ]},
+        "title": "Convention de stage",
+        "sections": [
+        {"id": "etab_origine", "title": "Établissement d'origine", "fields": [
+            _field("orig_name", "Établissement", "text", "STATIC",
+                   value="[Nom de l'établissement]"),
+            _field("orig_address", "Adresse", "text", "STATIC",
+                   value="(à renseigner par le responsable)"),
+            _field("orig_phone", "Téléphone", "phone", "STATIC",
+                   value="(à renseigner par le responsable)"),
+            _field("orig_email", "E-mail", "email", "STATIC", value="stages@etablissement.example"),
+            _field("orig_representative", "Représenté par", "text", "STATIC",
+                   value="(à renseigner par le responsable)"),
+            _field("orig_representative_title", "En qualité de", "text", "STATIC",
+                   value="(à renseigner par le responsable)"),
+        ]},
+        {"id": "etab_accueil", "title": "Établissement d'accueil", "fields": [
+            _field("company_name", "Raison sociale", "text", "AUTO", binding="company.name"),
+            _field("company_address", "Adresse", "text", "COMPANY",
+                   required=True, placeholder="Rue, ville, code postal"),
+            _field("company_phone", "Téléphone", "phone", "COMPANY", required=True),
+            _field("company_email", "E-mail", "email", "COMPANY", required=True),
+            _field("company_representative", "Représenté par", "text", "COMPANY", required=True),
+            _field("company_representative_title", "En qualité de", "text", "COMPANY",
+                   required=True),
+        ]},
+        {"id": "eleve", "title": "L'élève stagiaire", "fields": [
+            _field("student_full_name", "Nom et prénom", "text", "AUTO",
+                   binding="student.fullName"),
+            _field("student_email", "E-mail", "email", "AUTO", binding="student.email"),
+            _field("student_department", "Département", "text", "AUTO",
+                   binding="student.department"),
+            _field("student_specialty", "Spécialité", "text", "AUTO", binding="student.specialty"),
+            _field("student_level", "Niveau d'études", "text", "STUDENT",
+                   required=True, placeholder="Ex. 3e année"),
+            _field("student_birth_date", "Date de naissance", "date", "STUDENT", required=True),
+            _field("student_birth_place", "Lieu de naissance", "text", "STUDENT", required=True),
+            _field("student_phone", "Téléphone", "phone", "STUDENT", required=True),
+            _field("student_address", "Adresse", "text", "STUDENT", required=True),
+            _field("student_cin", "N° de la CIN", "text", "STUDENT",
+                   sensitive=True, helpText="Facultatif si vous fournissez un passeport"),
+            _field("student_passport", "N° du passeport", "text", "STUDENT",
+                   sensitive=True, helpText="Facultatif si vous fournissez une CIN"),
+        ]},
+        {"id": "encadrant", "title": "Réservé à l'encadrant en entreprise", "fields": [
+            _field("supervisor_name", "Nom et prénom", "text", "COMPANY", required=True),
+            _field("supervisor_title", "Fonction", "text", "COMPANY", required=True),
+            _field("supervisor_email", "E-mail", "email", "COMPANY", required=True),
+            _field("supervisor_phone", "Téléphone", "phone", "COMPANY", required=True),
+        ]},
+        {"id": "periode", "title": "Période du stage", "fields": [
+            _field("start_date", "Date de début", "date", "COMPANY", required=True),
+            _field("end_date", "Date de fin", "date", "COMPANY", required=True),
+            _field("duration_weeks", "Durée (semaines)", "number", "AUTO",
+                   binding="offer.durationWeeks"),
+        ]},
+        {"id": "sujet", "title": "Sujet", "fields": [
+            _field("subject_title", "Titre du sujet", "text", "AUTO", binding="offer.title"),
+            _field("subject_objective", "Objectif du stage", "textarea", "COMPANY", required=True),
+            _field("subject_environment", "Environnement de travail", "textarea", "COMPANY",
+                   required=True),
+        ]},
+        ],
+        "articles": [
+            {"id": f"art{n}", "title": f"Article {n} — [titre à remplacer]",
+             "text": "[Texte juridique à coller par l'équipe : ne pas inventer le contenu]"}
+            for n in range(1, 13)
+        ],
+        "signatories": [
+            {"role": "ETU", "label": "L'élève stagiaire",
+             "hint": "Signature de l'élève"},
+            {"role": "ENT", "label": "L'entreprise d'accueil",
+             "hint": "Signature et cachet de l'entreprise"},
+            {"role": "RESP", "label": "Le responsable de l'établissement",
+             "hint": "Signature et cachet de l'établissement"},
+        ],
+        "footer": {
+            "code": "FO-PFE-01",
+            "revision": "00",
+            "edition": "2026",
+        },
+    }
 
 
 def uid(kind, i):
@@ -137,8 +237,8 @@ def build(password_hash):
     for etab, name in {**ETABS, **EMPTY_ETABS}.items():
         items["Reference"] += [
             {"type": "ETAB", "id": etab, "name": name},
-            {"type": "CONV_TEMPLATE", "id": f"{etab}#v1", "text": TEMPLATE,
-             "createdAt": CREATED},
+            {"type": "CONV_TEMPLATE", "id": f"{etab}#v1", "version": 1,
+             "structure": default_template(), "createdAt": CREATED},
             {"type": "SETTINGS", "id": etab, "deadline": "2027-02-15",
              "deadlineEnabled": True, "templateVersion": 1},
         ]
