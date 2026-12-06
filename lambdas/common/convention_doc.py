@@ -490,3 +490,19 @@ def _validate_signatories(errors, signatories, present):
         if "hint" in signatory:
             _check_text(errors, f"{base}.hint", signatory["hint"], "Indication",
                         required=False)
+
+
+# ------------------------------------------------------------------------ correction (PUT /{id})
+def validate_static_value(value):
+    """French message when `value` is not an acceptable STATIC value (a non-empty string of at most
+    5000 characters, no lone surrogate: same rule as the template), else None."""
+    errors = {}
+    _check_text(errors, "value", value, "Valeur", MAX_STATIC_LENGTH)
+    return errors.get("value")
+
+
+def validate_articles(articles):
+    """Rules of the articles of a template, for the correction of a convention: {path: message}."""
+    errors = {}
+    _validate_articles(errors, articles, True)
+    return errors

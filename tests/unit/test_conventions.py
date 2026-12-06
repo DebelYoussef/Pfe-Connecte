@@ -45,26 +45,23 @@ COMPANY_VALUES = {"company_address": "Rue 2, Tunis", "company_phone": "71 123 45
 
 
 # ------------------------------------------------------------------------------- routes
-def test_every_route_of_the_conventions_lambda_exists_and_unimplemented_ones_are_501(stack):
+def test_every_route_of_the_conventions_lambda_exists_and_only_the_pdf_is_501(stack):
     routes = C.LAMBDAS["conventions"]["routes"]
     assert len(routes) == 13
     assert set(routes) == set(mod().router._routes)
     conv = open_convention()
-    stubs = {
-        "POST /v1/conventions/{id}/sign": STU, "POST /v1/conventions/{id}/reject": ENT,
-        "POST /v1/conventions/{id}/submit": RESP,
-        "POST /v1/conventions/{id}/request-modification": STU,
-        "PUT /v1/conventions/{id}": RESP, "GET /v1/conventions/{id}/pdf-url": ENT}
-    for route, user in stubs.items():
-        status, body = call(route, user, {}, cid_of(conv))
-        assert status == 501 and body["error"]["code"] == "NOT_IMPLEMENTED", route
-        assert "not implemented" in body["error"]["message"]
-    assert call("POST /v1/conventions/{id}/submit", STU, {}, cid_of(conv))[0] == 403  # roles kept
+    status, body = call("GET /v1/conventions/{id}/pdf-url", ENT, None, cid_of(conv))
+    assert status == 501 and body["error"]["code"] == "NOT_IMPLEMENTED"
+    assert "not implemented" in body["error"]["message"]
+    # the other five transitions are implemented (tests/unit/test_convention_workflow.py); roles kept
+    assert call("POST /v1/conventions/{id}/submit", STU, {}, cid_of(conv))[0] == 403
+    assert call("POST /v1/conventions/{id}/sign", RESP, {}, cid_of(conv))[0] == 409  # not its turn
 
 
 def test_no_scan_anywhere_in_the_new_code():
     for path in ("lambdas/conventions/handler.py", "lambdas/applications/handler.py",
-                 "lambdas/common/convention_doc.py", "lambdas/common/convention_store.py"):
+                 "lambdas/common/convention_doc.py", "lambdas/common/convention_store.py",
+                 "lambdas/common/convention_state.py", "lambdas/common/convention_notify.py"):
         assert ".scan(" not in (ROOT / path).read_text(encoding="utf-8"), path
 
 
