@@ -1,4 +1,4 @@
-"""Delete everything deploy.py created. Order: API, Lambdas, tables, buckets.
+"""Delete everything deploy.py created. Order: API, Schedules, Lambdas, tables, buckets.
 
   python infra/teardown.py --yes
 """
@@ -32,9 +32,23 @@ def delete_api():
             return
 
 
+def delete_schedules():
+    ev = aws("events")
+    for spec in C.SCHEDULED_LAMBDAS.values():
+        rule = spec["rule"]
+        try:
+            ids = [t["Id"] for t in ev.list_targets_by_rule(Rule=rule)["Targets"]]
+            if ids:
+                ev.remove_targets(Rule=rule, Ids=ids)  # required before delete_rule
+            ev.delete_rule(Name=rule)
+            print(f"  - rule {rule}")
+        except ev.exceptions.ResourceNotFoundException:
+            pass
+
+
 def delete_lambdas():
     lam = aws("lambda")
-    for lambda_dir in C.LAMBDAS:
+    for lambda_dir in C.FUNCTIONS:
         fn = C.function_name(lambda_dir)
         try:
             lam.delete_function(FunctionName=fn)
@@ -76,8 +90,9 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if not args.yes and input(f"Delete ALL pfe-connect resources in {ACCOUNT}? [y/N] ").lower() != "y":
         raise SystemExit("Aborted")
-    # Phase 3: delete EventBridge rules and the SNS topic here.
-    for label, step in (("API", delete_api), ("Lambdas", delete_lambdas),
+    # Phase 3: delete the SNS topic here.
+    for label, step in (("API", delete_api), ("Schedules", delete_schedules),
+                        ("Lambdas", delete_lambdas),
                         ("Tables", delete_tables), ("Buckets", delete_buckets)):
         print(label)
         step()
