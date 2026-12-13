@@ -1,0 +1,4 @@
+# PDF layer of the conventions Lambda (infra/build_layer.py). Pinned: the layer is republished only
+# when this file changes. Pillow 12.2.0 is the last release with a manylinux2014 wheel.
+reportlab==5.0.1
+pillow==12.2.0

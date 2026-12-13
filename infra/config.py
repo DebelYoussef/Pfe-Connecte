@@ -15,6 +15,29 @@ LAMBDA_MEMORY = 256
 API_NAME = f"{PREFIX}-api"
 BUCKETS = ["reports", "conventions", "frontend"]
 
+# ------------------------------------------------------------------------------------ PDF
+# reportlab and Pillow are the ONE exception to "boto3 and the standard library only". They are
+# NOT in every Lambda: only the Lambdas of PDF_LAMBDAS get them, from a layer (default) or vendored
+# into their own zip.
+#   True : vendor the packages into the conventions zip (use it when the Learner Lab denies
+#          lambda:PublishLayerVersion; deploy.py says so when that happens).
+PDF_BUNDLE_INSTEAD_OF_LAYER = False
+PDF_LAMBDAS = ("conventions",)
+PDF_LAYER_NAME = f"{PREFIX}-pdf"
+PDF_LAYER_REQUIREMENTS = ROOT / "infra" / "layer" / "requirements-layer.txt"
+PDF_LAMBDA_MEMORY = 512
+DEFAULT_PUBLIC_APP_URL = "http://localhost:5173"
+# S3 lifecycle: the previews of the documents bucket are cached by hash and expire after a day.
+PREVIEWS_PREFIX = "previews/"
+PREVIEWS_EXPIRATION_DAYS = 1
+# Stage throttling of the public routes (API Gateway RouteSettings: shared by every container).
+THROTTLED_ROUTES = {"GET /v1/verify/{id}": {"burst": 20, "rate": 10}}
+
+
+def public_app_url():
+    """PUBLIC_APP_URL of the machine that runs deploy.py: the base of the QR code of a final PDF."""
+    return (os.environ.get("PUBLIC_APP_URL") or DEFAULT_PUBLIC_APP_URL).rstrip("/")
+
 
 def _t(hash_key, range_key=None, hash_type="S", range_type="S", gsis=()):
     return {"hash": (hash_key, hash_type),
@@ -133,6 +156,14 @@ def bucket_name(logical, account):
 
 def function_name(lambda_dir):
     return f"{PREFIX}-{lambda_dir}"
+
+
+# Every scheduled Lambda and rule that deploy.py may have created, even when the code was removed.
+ALL_SCHEDULED = dict(_SCHEDULED)
+
+
+def lambda_memory(lambda_dir):
+    return PDF_LAMBDA_MEMORY if lambda_dir in PDF_LAMBDAS else LAMBDA_MEMORY
 
 
 def lambda_timeout(lambda_dir):
