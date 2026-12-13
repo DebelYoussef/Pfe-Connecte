@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { getMyConvention, getMySupervision } from "../services";
+// NEEDS BACKEND: la supervision reste dans le chemin mock jusqu’à son branchement API.
 export default function useInternshipStatus() {
   const [state, setState] = useState({
     loading: true,
@@ -17,6 +18,8 @@ export default function useInternshipStatus() {
   }, []);
   useEffect(() => {
     refresh();
+    window.addEventListener("pfe:convention-data-changed", refresh);
+    return () => window.removeEventListener("pfe:convention-data-changed", refresh);
   }, [refresh]);
   const status =
     state.convention?.state === "APPROVED"

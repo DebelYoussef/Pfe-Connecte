@@ -1,5 +1,6 @@
 import { AlertCircle, Lock, UserRound } from "lucide-react";
 import { Link } from "react-router-dom";
+import { useState } from "react";
 import { validateField } from "../../lib/conventionDocument";
 import Tooltip from "../ui/Tooltip";
 
@@ -184,6 +185,7 @@ function FieldInput({
   onChange,
   onBlur,
 }) {
+  const [revealed, setRevealed] = useState(false);
   const controlId = `convention-field-${field.key}`;
   const commonProps = {
     id: controlId,
@@ -222,17 +224,33 @@ function FieldInput({
       {field.type === "textarea" ? (
         <textarea {...commonProps} rows={3} />
       ) : (
-        <input
-          {...commonProps}
-          type={
-            field.type === "phone"
-              ? "tel"
-              : ["date", "email", "number"].includes(field.type)
-                ? field.type
-                : "text"
-          }
-          inputMode={field.type === "phone" ? "tel" : undefined}
-        />
+        <span className="convention-sensitive-input">
+          <input
+            {...commonProps}
+            type={
+              field.sensitive
+                ? revealed
+                  ? "text"
+                  : "password"
+                : field.type === "phone"
+                  ? "tel"
+                  : ["date", "email", "number"].includes(field.type)
+                    ? field.type
+                    : "text"
+            }
+            inputMode={field.type === "phone" ? "tel" : undefined}
+          />
+          {field.sensitive && (
+            <button
+              type="button"
+              className="convention-sensitive-toggle"
+              onClick={() => setRevealed((current) => !current)}
+              aria-label={revealed ? "Masquer la valeur sensible" : "Afficher la valeur sensible"}
+            >
+              {revealed ? "Masquer" : "Afficher"}
+            </button>
+          )}
+        </span>
       )}
       {field.helpText && (
         <small className="field-help" id={`${controlId}-help`}>

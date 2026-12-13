@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import {
   Bell,
   BookOpen,
@@ -12,15 +12,12 @@ import {
 import AppShell from "../layout/AppShell";
 import ErrorBanner from "../ErrorBanner";
 import {
-  COMPANY_DATA_CHANGED_EVENT,
-  getCompanyConventionsToSignCount,
   getCompanyReportsToReviewCount,
-  listMyConventions,
   listMyInterns,
   listCompanyNotifications,
   markCompanyNotificationRead,
 } from "../../services.company";
-import { countCompanyConventionActions } from "../../lib/conventionDocument";
+import { countCompanyConventionActions } from "../../lib/companyConventionSummary";
 import { CompanyDataProvider, useCompanyData } from "./CompanyDataContext";
 
 const navigation = (conventionsToProcess, journalCount, applicationCounts) => [
@@ -70,43 +67,40 @@ const notificationService = {
 };
 
 function CompanyLayoutContent() {
-  const { applicationCounts } = useCompanyData();
-  const [conventionsToProcess, setConventionsToProcess] = useState(
-    getCompanyConventionsToSignCount,
-  );
+  const {
+    applicationCounts,
+    conventions,
+    conventionsLoading,
+    conventionsError,
+    refreshConventions,
+  } = useCompanyData();
+  const [conventionsToProcess, setConventionsToProcess] = useState(undefined);
   const [journalCount, setJournalCount] = useState(0);
-  const [conventionsError, setConventionsError] = useState(null);
 
-  const refreshConventions = useCallback(() => {
-    listMyConventions({ limit: 100 })
-      .then(({ items }) => {
-        setConventionsToProcess(
-          countCompanyConventionActions(items, items[0]?.companyId),
-        );
-        setConventionsError(null);
-      })
-      .catch(setConventionsError);
-    listMyInterns({ limit: 100 })
+  useEffect(() => {
+    setConventionsToProcess(
+      conventionsLoading
+        ? undefined
+        : countCompanyConventionActions(conventions, conventions[0]?.companyId),
+    );
+  }, [conventions, conventionsLoading]);
+
+  useEffect(() => {
+    const refreshJournals = () => {
+      listMyInterns({ limit: 100 })
       .then(({ items }) =>
         setJournalCount(
           items.reduce((total, intern) => total + (intern.toValidateCount || 0), 0),
         ),
       )
       .catch(() => setJournalCount(0));
-  }, []);
-
-  useEffect(() => {
-    const refresh = () => refreshConventions();
-    refresh();
-    window.addEventListener(COMPANY_DATA_CHANGED_EVENT, refresh);
-    window.addEventListener("pfe:mock-journals-changed", refresh);
-    window.addEventListener("storage", refresh);
-    return () => {
-      window.removeEventListener(COMPANY_DATA_CHANGED_EVENT, refresh);
-      window.removeEventListener("pfe:mock-journals-changed", refresh);
-      window.removeEventListener("storage", refresh);
     };
-  }, [refreshConventions]);
+    refreshJournals();
+    window.addEventListener("pfe:mock-journals-changed", refreshJournals);
+    return () => {
+      window.removeEventListener("pfe:mock-journals-changed", refreshJournals);
+    };
+  }, []);
 
   return (
     <>
@@ -114,7 +108,7 @@ function CompanyLayoutContent() {
         <ErrorBanner
           title="Impossible de charger le compteur des conventions"
           message={conventionsError.message || "Veuillez réessayer."}
-          onRetry={refreshConventions}
+          onRetry={() => refreshConventions().catch(() => {})}
         />
       )}
       <AppShell
