@@ -1,7 +1,7 @@
 import pytest
 from boto3.dynamodb.types import TypeSerializer
 
-from conftest import C, call, load_handler
+from support import C, call, calls, ddb, load_handler, stack
 
 reference = load_handler("reference_handler", "reference")
 ser = TypeSerializer()

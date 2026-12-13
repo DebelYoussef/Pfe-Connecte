@@ -688,9 +688,3 @@ def test_notification_enum_matches_the_contract():
     schema = (ROOT / "docs" / "schema.md").read_text(encoding="utf-8")
     row = next(line for line in schema.splitlines() if line.startswith("| NotificationType |"))
     assert tuple(re.findall(r"`([A-Z_]+)`", row)) == enums.NOTIFICATION_TYPE
-
-
-def test_pdf_url_is_still_501(stack):
-    cid = new_convention()["conventionId"]
-    status, body = call("GET /v1/conventions/{id}/pdf-url", STU, None, cid)
-    assert (status, body["error"]["code"]) == (501, "NOT_IMPLEMENTED")

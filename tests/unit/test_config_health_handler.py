@@ -4,7 +4,7 @@ import sys
 import boto3
 import pytest
 
-from conftest import C, INFRA, load_handler
+from support import C, INFRA, calls, ddb, load_handler, stack
 from common import auth as authlib
 
 handler_mod = load_handler("config_health_handler", "config_health")

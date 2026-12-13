@@ -1,4 +1,4 @@
-"""conventions Lambda: list, detail, fields, template, deadline settings and the 501 routes."""
+"""conventions Lambda: list, detail, fields, template, deadline settings and the routes."""
 import copy
 import json
 import re
@@ -45,15 +45,13 @@ COMPANY_VALUES = {"company_address": "Rue 2, Tunis", "company_phone": "71 123 45
 
 
 # ------------------------------------------------------------------------------- routes
-def test_every_route_of_the_conventions_lambda_exists_and_only_the_pdf_is_501(stack):
+def test_every_route_of_the_conventions_lambda_is_implemented(stack):
     routes = C.LAMBDAS["conventions"]["routes"]
     assert len(routes) == 13
     assert set(routes) == set(mod().router._routes)
     conv = open_convention()
-    status, body = call("GET /v1/conventions/{id}/pdf-url", ENT, None, cid_of(conv))
-    assert status == 501 and body["error"]["code"] == "NOT_IMPLEMENTED"
-    assert "not implemented" in body["error"]["message"]
-    # the other five transitions are implemented (tests/unit/test_convention_workflow.py); roles kept
+    assert "NotImplementedOperation" not in (ROOT / "lambdas/conventions/handler.py").read_text()
+    # the transitions are tested in test_convention_workflow.py, the PDF in test_convention_pdf_url.py
     assert call("POST /v1/conventions/{id}/submit", STU, {}, cid_of(conv))[0] == 403
     assert call("POST /v1/conventions/{id}/sign", RESP, {}, cid_of(conv))[0] == 409  # not its turn
 

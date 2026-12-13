@@ -11,6 +11,7 @@ import importlib.util
 import json
 import os
 import pathlib
+import re
 import sys
 
 import pytest
@@ -229,3 +230,68 @@ def open_convention(student_id="stu-1", company_id="comp-1", offer_id="off-1", e
     assert status == 200, body
     user = read_item("users", userId=student_id)
     return read_item("conventions", conventionId=user["conventionId"])
+
+
+# ------------------------------------------------------------ convention flow and PDF helpers
+STUDENT = ("stu-1", "ETU", "ETAB1")
+COMPANY = ("comp-1", "ENT")
+RESP = ("resp-1", "RESP", "ETAB1")
+STUDENT_VALUES = {"student_level": "SENTINEL-niveau", "student_birth_date": "2002-05-04",
+                  "student_birth_place": "SENTINEL-lieu", "student_phone": "+216 20 123 456",
+                  "student_address": "SENTINEL-adresse", "student_cin": "SENTINEL-cin-0123"}
+COMPANY_VALUES = {"company_address": "SENTINEL-rue", "company_phone": "71 123 456",
+                  "company_email": "rh@acme.tn", "company_representative": "SENTINEL-dg",
+                  "company_representative_title": "DG", "supervisor_name": "SENTINEL-tuteur",
+                  "supervisor_title": "CTO", "supervisor_email": "cto@acme.tn",
+                  "supervisor_phone": "71 123 457", "start_date": "2027-02-01",
+                  "end_date": "2027-06-01", "subject_objective": "SENTINEL-objectif",
+                  "subject_environment": "Environnement"}
+
+
+def conventions_call(route_key, user, body=None, convention_id=None):
+    return invoke(handler_module("conventions"), route_key, user, body,
+                  {"id": convention_id} if convention_id else None)
+
+
+def sign_as(user, convention_id):
+    status, body = conventions_call("POST /v1/conventions/{id}/sign", user, None, convention_id)
+    assert status == 200, body
+    return body
+
+
+def fill_convention(convention_id, student=None, company=None):
+    for user, values in ((STUDENT, student or STUDENT_VALUES), (COMPANY, company or COMPANY_VALUES)):
+        status, body = conventions_call("PUT /v1/conventions/{id}/fields", user,
+                                        {"values": values}, convention_id)
+        assert status == 200, body
+
+
+def new_filled_convention():
+    """A real convention (confirm action) with every required field filled and a responsable."""
+    conv = open_convention()
+    store_user(RESP[0], "RESP", etab="ETAB1")
+    fill_convention(conv["conventionId"])
+    return conv["conventionId"]
+
+
+def approved_convention():
+    """Filled, then signed by the student, the company and the responsable: APPROVED."""
+    convention_id = new_filled_convention()
+    for user in (STUDENT, COMPANY, RESP):
+        sign_as(user, convention_id)
+    return convention_id
+
+
+_PDF_STRING = re.compile(rb"\(((?:\\.|[^\\)])*)\)")
+
+
+def pdf_text(data):
+    """The strings shown by an UNCOMPRESSED PDF (render_convention_pdf(..., compress=False)), one per
+    line, decoded from the WinAnsi bytes. The text of the content streams, in drawing order."""
+    out = []
+    for raw in _PDF_STRING.findall(data):
+        raw = re.sub(
+            rb"\\([0-7]{1,3}|.)",
+            lambda m: bytes([int(m.group(1), 8)]) if m.group(1)[:1].isdigit() else m.group(1), raw)
+        out.append(raw.decode("cp1252", errors="replace"))
+    return "\n".join(out)
