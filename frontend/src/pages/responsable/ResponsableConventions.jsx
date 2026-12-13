@@ -7,14 +7,13 @@ import PageHeader from "../../components/ui/PageHeader";
 import Skeleton from "../../components/ui/Skeleton";
 import StatusBadge from "../../components/ui/StatusBadge";
 import Tooltip from "../../components/ui/Tooltip";
-import { computePartyProgress } from "../../lib/conventionDocument";
 import {
-  getApprovedCount,
-  getBlockedCount,
-  getDraftCount,
-  getInProgressCount,
-  getConventionsToSignCount,
-  isBlocked,
+  fetchAllResponsibleConventions,
+  getResponsibleConventionCounts,
+  isResponsibleConventionBlocked,
+} from "../../lib/responsableConventionSummary";
+import { mapConventionError } from "../../lib/conventionErrors";
+import {
   listConventions,
   RESPONSABLE_DATA_CHANGED_EVENT,
 } from "../../services.responsable";
@@ -29,9 +28,11 @@ const STATE_LABELS = {
 
 function daysSince(value) {
   if (!value) return null;
+  const timestamp = new Date(value).getTime();
+  if (!Number.isFinite(timestamp)) return null;
   return Math.max(
     0,
-    Math.floor((Date.now() - new Date(value).getTime()) / (24 * 60 * 60 * 1000)),
+    Math.floor((Date.now() - timestamp) / (24 * 60 * 60 * 1000)),
   );
 }
 
@@ -41,7 +42,7 @@ function waitingFor(convention) {
   if (convention.currentActorId === convention.studentId) return "Étudiant";
   if (convention.currentActorId === convention.companyId) return "Entreprise";
   if (String(convention.currentActorId || "").startsWith("RESP#")) return "Responsable";
-  return "Étudiant";
+  return "—";
 }
 
 function initials(name = "") {
@@ -76,14 +77,14 @@ export default function ResponsableConventions() {
       } else {
         const [page, all] = await Promise.all([
           listConventions({ limit: 5 }),
-          listConventions({ limit: 100 }),
+          fetchAllResponsibleConventions(listConventions),
         ]);
         setItems(page.items);
-        setCountItems(all.items);
+        setCountItems(all);
         setNextCursor(page.nextCursor);
       }
     } catch (loadError) {
-      setError(loadError);
+      setError({ ...loadError, message: mapConventionError(loadError).message });
     } finally {
       setLoading(false);
       setLoadingMore(false);
@@ -105,26 +106,15 @@ export default function ResponsableConventions() {
     };
   }, [load]);
 
-  const counts = useMemo(() => ({
-    TO_SIGN: getConventionsToSignCount(countItems),
-    DRAFT: getDraftCount(countItems),
-    IN_PROGRESS: getInProgressCount(countItems),
-    BLOCKED: getBlockedCount(countItems),
-    APPROVED: getApprovedCount(countItems),
-    ALL: countItems.length,
-  }), [countItems]);
-
-  const activeFilter =
-    items.length && !counts.TO_SIGN && filter === "TO_SIGN" ? "ALL" : filter;
+  const counts = useMemo(() => getResponsibleConventionCounts(countItems), [countItems]);
+  const activeFilter = filter;
   const visible = useMemo(() => {
     const query = search.trim().toLocaleLowerCase("fr");
     return items.filter((item) => {
       let tabMatch = true;
       if (activeFilter === "TO_SIGN") tabMatch = item.state === "SIGNED_COMPANY" && item.currentActorId === `RESP#${item.etab}`;
       if (activeFilter === "DRAFT") tabMatch = item.state === "DRAFT";
-      if (activeFilter === "IN_PROGRESS") tabMatch = ["SUBMITTED", "SIGNED_STUDENT"].includes(item.state);
-      if (activeFilter === "BLOCKED") tabMatch = isBlocked(item);
-      if (activeFilter === "APPROVED") tabMatch = item.state === "APPROVED";
+      if (activeFilter === "QUEUE") tabMatch = true;
       if (!tabMatch) return false;
       if (!query) return true;
       return [item.studentName, item.companyName, item.offerTitle, item.subjectTitle]
@@ -134,10 +124,8 @@ export default function ResponsableConventions() {
   }, [activeFilter, items, search]);
 
   const cardLinks = [
-    ["TO_SIGN", "À signer", counts.TO_SIGN],
-    ["DRAFT", "À corriger", counts.DRAFT],
-    ["IN_PROGRESS", "En cours", counts.IN_PROGRESS],
-    ["APPROVED", "Approuvées", counts.APPROVED],
+    ["TO_SIGN", "À signer", counts.toSign],
+    ["DRAFT", "À corriger", counts.toCorrect],
   ];
 
   return (
@@ -169,13 +157,11 @@ export default function ResponsableConventions() {
       </div>
       <div className="responsable-convention-tools">
         <div className="responsable-convention-tabs" role="tablist">
+          {/* NEEDS BACKEND: institution-wide, in-progress, approved, all and cross-state stuck views are not queryable. */}
           {[
-            ["TO_SIGN", "À signer", counts.TO_SIGN],
-            ["DRAFT", "À corriger", counts.DRAFT],
-            ["IN_PROGRESS", "En cours", counts.IN_PROGRESS],
-            ["BLOCKED", "Bloquées", counts.BLOCKED],
-            ["APPROVED", "Approuvées", counts.APPROVED],
-            ["ALL", "Toutes", counts.ALL],
+            ["TO_SIGN", "À signer", counts.toSign],
+            ["DRAFT", "À corriger", counts.toCorrect],
+            ["QUEUE", "File responsable", countItems.length],
           ].map(([id, label, count]) => (
             <button
               type="button"
@@ -210,10 +196,10 @@ export default function ResponsableConventions() {
           {visible.length ? (
             <div className="responsable-convention-list">
               {visible.map((item) => {
-              const blocked = isBlocked(item);
+              const blocked = isResponsibleConventionBlocked(item);
               const days = daysSince(item.stepSince);
               const toSign = item.state === "SIGNED_COMPANY" && item.currentActorId === `RESP#${item.etab}`;
-              const progress = computePartyProgress(item.templateSnapshot, item.values);
+              const progress = item.completion || {};
               return (
                 <article className="responsable-convention-item" key={item.conventionId}>
                   <span className="responsable-student-avatar" aria-hidden="true">
@@ -231,8 +217,8 @@ export default function ResponsableConventions() {
                     className="responsable-row-completion"
                     aria-label="Complétude de la convention"
                   >
-                    <MiniMeter label="Étudiant" progress={progress.student} />
-                    <MiniMeter label="Entreprise" progress={progress.company} />
+                    <MiniMeter label="Étudiant" progress={progress.student || { done: 0, total: 0 }} />
+                    <MiniMeter label="Entreprise" progress={progress.company || { done: 0, total: 0 }} />
                   </div>
                   <div className="responsable-convention-status">
                     <StatusBadge status={item.state} label={STATE_LABELS[item.state]} />
