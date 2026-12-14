@@ -1,10 +1,13 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { useLocation } from "react-router-dom";
 import {
+  COMPANY_DATA_CHANGED_EVENT,
   COMPANY_APPLICATIONS_CHANGED_EVENT,
   getLoadedOfferApplicationCounts,
+  listMyConventions,
   listMyOffers,
 } from "../../services.company";
+import { fetchAllCompanyConventions } from "../../lib/companyConventionSummary";
 
 const CompanyDataContext = createContext(null);
 
@@ -15,6 +18,9 @@ export function CompanyDataProvider({ children }) {
   const [offersError, setOffersError] = useState(null);
   const [offersLoadAttempted, setOffersLoadAttempted] = useState(false);
   const [applicationCounts, setApplicationCounts] = useState({});
+  const [conventions, setConventions] = useState([]);
+  const [conventionsLoading, setConventionsLoading] = useState(true);
+  const [conventionsError, setConventionsError] = useState(null);
   const shouldLoadOffers = [
     "/company",
     "/company/",
@@ -49,6 +55,21 @@ export function CompanyDataProvider({ children }) {
     setApplicationCounts(getLoadedOfferApplicationCounts());
   }, []);
 
+  const refreshConventions = useCallback(async () => {
+    setConventionsLoading(true);
+    setConventionsError(null);
+    try {
+      const loaded = await fetchAllCompanyConventions(listMyConventions);
+      setConventions(loaded);
+      return loaded;
+    } catch (error) {
+      setConventionsError(error);
+      throw error;
+    } finally {
+      setConventionsLoading(false);
+    }
+  }, []);
+
   const replaceOffer = useCallback((offer) => {
     setOffers((current) =>
       current.map((item) => item.offerId === offer.offerId ? offer : item),
@@ -80,6 +101,19 @@ export function CompanyDataProvider({ children }) {
     };
   }, [offersLoadAttempted, refreshApplicationCounts, refreshOffers, shouldLoadOffers]);
 
+  useEffect(() => {
+    const refresh = () => refreshConventions().catch(() => {});
+    refresh();
+    window.addEventListener(COMPANY_DATA_CHANGED_EVENT, refresh);
+    window.addEventListener("focus", refresh);
+    window.addEventListener("storage", refresh);
+    return () => {
+      window.removeEventListener(COMPANY_DATA_CHANGED_EVENT, refresh);
+      window.removeEventListener("focus", refresh);
+      window.removeEventListener("storage", refresh);
+    };
+  }, [refreshConventions]);
+
   // NEEDS BACKEND (an application count per offer or a count endpoint, without the "viewed" side effect)
   const value = useMemo(
     () => ({
@@ -90,8 +124,12 @@ export function CompanyDataProvider({ children }) {
       replaceOffer,
       upsertOffer,
       applicationCounts,
+      conventions,
+      conventionsLoading,
+      conventionsError,
+      refreshConventions,
     }),
-    [applicationCounts, offers, offersError, offersLoading, refreshOffers, replaceOffer, upsertOffer],
+    [applicationCounts, conventions, conventionsError, conventionsLoading, offers, offersError, offersLoading, refreshConventions, refreshOffers, replaceOffer, upsertOffer],
   );
 
   return (

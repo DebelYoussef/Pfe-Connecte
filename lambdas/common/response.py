@@ -24,7 +24,7 @@ def respond(status, body=None):
     return {
         "statusCode": status,
         "headers": {"Content-Type": "application/json", **cors_headers()},
-        "body": json.dumps(body if body is not None else {}, default=str),
+        "body": "" if status == 204 else json.dumps(body if body is not None else {}, default=str),
     }
 
 

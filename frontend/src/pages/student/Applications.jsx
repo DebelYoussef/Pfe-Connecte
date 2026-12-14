@@ -8,6 +8,8 @@ import ErrorBanner from '../../components/ErrorBanner'
 import Toast from '../../components/ui/Toast'
 import WorkModeBadge from '../../components/ui/WorkModeBadge'
 import { actOnApplication, listMyApplications, listOffers } from '../../services'
+import { useNavigate } from 'react-router-dom'
+import { mapConventionError } from '../../lib/conventionErrors'
 
 const progressSteps = [
   { status: 'PENDING', label: 'Envoyée' },
@@ -27,6 +29,7 @@ function formatDate(value) {
 }
 
 export default function Applications() {
+  const navigate = useNavigate()
   const [apps, setApps] = useState([])
   const [tab, setTab] = useState('all')
   const [dialog, setDialog] = useState(null)
@@ -64,17 +67,34 @@ export default function Applications() {
   const visible = tab === 'active' ? activeApps : tab === 'done' ? completedApps : allApps
 
   async function action() {
+    const actionName = dialog.action
+    const application = dialog.app
     try {
-      await actOnApplication(dialog.app.offerId, dialog.action)
+      await actOnApplication(application.offerId, actionName)
       setDialog(null)
-      setToast(dialog.action === 'confirm' ? 'Stage confirmé.' : dialog.action === 'decline' ? 'Offre déclinée.' : 'Candidature retirée.')
+      if (actionName === 'confirm') {
+        setToast('Stage confirmé. Votre convention a été créée.')
+        window.dispatchEvent(new Event('pfe:convention-data-changed'))
+        navigate('/student/convention')
+        return
+      }
+      setToast(actionName === 'decline' ? 'Offre déclinée.' : 'Candidature retirée.')
       await load()
     } catch (actionError) {
+      if (actionName === 'confirm' && actionError.status === 409) {
+        const mapped = mapConventionError(actionError)
+        setError({
+          status: actionError.status,
+          code: actionError.code,
+          message: mapped.message || 'La confirmation n’est plus possible dans cet état.',
+        })
+        await load()
+        return
+      }
       setError(actionError)
     }
   }
 
-  if (error) return <ErrorBanner title="Impossible de charger vos candidatures" message={error.message || 'Réessayez dans un instant.'} onClose={() => setError(null)} />
   if (loading) return <div className="dashboard-skeleton"><span /><span /><span /></div>
 
   const activeCount = activeApps.length
@@ -87,6 +107,14 @@ export default function Applications() {
   return (
     <section className="student-page">
       <PageHeader eyebrow="Suivi" title="Mes candidatures" subtitle="Suivez chaque étape de vos candidatures." />
+      {error && (
+        <ErrorBanner
+          title="Impossible de charger ou modifier vos candidatures"
+          message={error.message || 'Réessayez dans un instant.'}
+          onRetry={() => load()}
+          onClose={() => setError(null)}
+        />
+      )}
       <div className="active-applications-bar">
         <strong>{activeCount}/5 candidatures actives</strong>
         <i><b style={{ width: `${Math.min(100, activeCount / 5 * 100)}%` }} /></i>

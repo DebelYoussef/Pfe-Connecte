@@ -17,7 +17,6 @@ import StatusBadge from "../../components/ui/StatusBadge";
 import {
   listCompanyJournals,
   listCompanyNotifications,
-  listMyConventions,
   listMyInterns,
   listReportsForReview,
 } from "../../services.company";
@@ -25,7 +24,7 @@ import { useCompanyData } from "./CompanyDataContext";
 import {
   countCompanyConventionActions,
   getCompanyConventionAction,
-} from "../../lib/conventionDocument";
+} from "../../lib/companyConventionSummary";
 
 const notificationRoutes = {
   APPLICATION: (id) => `/company/candidatures?offer=${encodeURIComponent(id)}`,
@@ -85,6 +84,9 @@ export default function CompanyHome() {
     offersLoading,
     offersError,
     refreshOffers,
+    conventions,
+    conventionsLoading,
+    conventionsError,
   } = useCompanyData();
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -102,19 +104,17 @@ export default function CompanyHome() {
     setError(null);
     try {
       const [
-        conventions,
         reports,
         journals,
         interns,
         notifications,
       ] = await Promise.all([
-        listMyConventions({ limit: 100 }),
         listReportsForReview({ limit: 100 }),
         listCompanyJournals({ limit: 100 }),
         listMyInterns({ limit: 100 }),
         listCompanyNotifications({ limit: 100 }),
       ]);
-      setData({ conventions: conventions.items, reports: reports.items, journals: journals.items, interns: interns.items, notifications: notifications.items });
+      setData({ reports: reports.items, journals: journals.items, interns: interns.items, notifications: notifications.items });
     } catch (loadError) {
       setError(loadError);
     } finally {
@@ -137,10 +137,10 @@ export default function CompanyHome() {
   }, []);
 
   const derived = useMemo(() => {
-    if (!data) return null;
-    const conventionActions = data.conventions.filter((convention) =>
+    if (!data || conventionsLoading || conventionsError) return null;
+    const conventionActions = conventions.filter((convention) =>
       ["TO_COMPLETE", "TO_SIGN"].includes(
-        getCompanyConventionAction(convention, convention.companyId),
+        getCompanyConventionAction(convention, user.userId),
       ),
     );
     const reportsToReview = data.reports.filter((report) => !report.companyDecision);
@@ -149,8 +149,8 @@ export default function CompanyHome() {
     return {
       conventionActions,
       conventionActionCount: countCompanyConventionActions(
-        data.conventions,
-        data.conventions[0]?.companyId,
+        conventions,
+        user.userId,
       ),
       reportsToReview,
       journalsToReview,
@@ -159,7 +159,7 @@ export default function CompanyHome() {
         .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
         .slice(0, 5),
     };
-  }, [data]);
+  }, [conventions, conventionsError, conventionsLoading, data, user.userId]);
 
   const retry = () => setAttempt((value) => value + 1);
   const openOffers = offers.filter((offer) => offer.status === "OPEN");
@@ -201,7 +201,7 @@ export default function CompanyHome() {
         />
       )}
       <section className="company-dashboard-stats" aria-label="Indicateurs">
-        {loading || offersLoading || offersError
+        {loading || offersLoading || offersError || conventionsLoading || conventionsError
           ? Array.from({ length: 4 }, (_, index) => (
               <div className="company-dashboard-stat" key={index}>
                 <Skeleton className="company-stat-number" />

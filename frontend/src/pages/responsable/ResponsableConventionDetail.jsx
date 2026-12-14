@@ -20,6 +20,8 @@ import {
   computePartyProgress,
   validateField,
 } from "../../lib/conventionDocument";
+import { mapConventionError } from "../../lib/conventionErrors";
+import { REAL } from "../../services.conventions";
 import { verifyIntegrity } from "../../mock/conventionStore";
 import useUnsavedWarning from "../student/parts/useUnsavedWarning";
 import {
@@ -79,6 +81,8 @@ function inputType(type) {
 }
 
 function errorTitle(error) {
+  const mapped = mapConventionError(error);
+  if (mapped.title) return mapped.title;
   if (error?.status === 400) return "Informations invalides";
   if (error?.status === 403) return "Accès refusé";
   if (error?.status === 404) return "Convention introuvable";
@@ -93,6 +97,7 @@ export default function ResponsableConventionDetail() {
   const [draftStaticValues, setDraftStaticValues] = useState({});
   const [draftArticles, setDraftArticles] = useState([]);
   const [staticErrors, setStaticErrors] = useState({});
+  const [revealedStaticFields, setRevealedStaticFields] = useState({});
   const [articleError, setArticleError] = useState("");
   const [correctionSaved, setCorrectionSaved] = useState(false);
   const [integrity, setIntegrity] = useState({
@@ -113,6 +118,7 @@ export default function ResponsableConventionDetail() {
     setDraftStaticValues(staticValuesFrom(value.templateSnapshot));
     setDraftArticles(copyArticles(value.templateSnapshot?.articles));
     setStaticErrors({});
+    setRevealedStaticFields({});
     setArticleError("");
     setCorrectionSaved(false);
   }, []);
@@ -129,7 +135,10 @@ export default function ResponsableConventionDetail() {
         setError(null);
       } catch (loadError) {
         setConvention(null);
-        setError(loadError);
+        setError({
+          ...loadError,
+          message: mapConventionError(loadError).message,
+        });
         setErrorAction("load");
       } finally {
         if (!quiet) setLoading(false);
@@ -167,6 +176,16 @@ export default function ResponsableConventionDetail() {
     let active = true;
     const frozenHash = convention.frozenHash;
     if (!frozenHash) return undefined;
+    if (REAL.conventions) {
+      setIntegrity({
+        conventionId: convention.conventionId,
+        hash: frozenHash,
+        valid: convention.documentHash === frozenHash,
+      });
+      return () => {
+        active = false;
+      };
+    }
     verifyIntegrity(convention)
       .then((valid) => {
         if (active) {
@@ -241,12 +260,25 @@ export default function ResponsableConventionDetail() {
   }, [convention, correctionDirty, draftSnapshot]);
 
   const completion = useMemo(
-    () => computeCompletion(snapshot, convention?.values),
-    [convention?.values, snapshot],
+    () =>
+      REAL.conventions
+        ? convention?.completion || {
+            student: { done: 0, total: 0 },
+            company: { done: 0, total: 0 },
+            complete: false,
+          }
+        : computeCompletion(snapshot, convention?.values),
+    [convention?.completion, convention?.values, snapshot],
   );
   const progress = useMemo(
-    () => computePartyProgress(snapshot, convention?.values),
-    [convention?.values, snapshot],
+    () =>
+      REAL.conventions
+        ? {
+            student: completion.student,
+            company: completion.company,
+          }
+        : computePartyProgress(snapshot, convention?.values),
+    [completion, convention?.values, snapshot],
   );
   const missing = useMemo(
     () => missingRequired(snapshot, convention?.values),
@@ -343,7 +375,11 @@ export default function ResponsableConventionDetail() {
       integrityValid === true,
   );
   const approvalDisabled =
-    busy || !toSign || integrityValid !== true || !signatureHashMatches;
+    busy ||
+    !toSign ||
+    !completion.complete ||
+    integrityValid !== true ||
+    !signatureHashMatches;
   const approvalTooltip = !toSign
     ? convention?.state === "DRAFT"
       ? "Renvoyez d’abord la convention pour signature."
@@ -352,6 +388,11 @@ export default function ResponsableConventionDetail() {
         : "Cette convention ne peut pas être approuvée à cette étape."
     : busy
       ? "Une action est en cours."
+      : !completion.complete
+        ? `Il manque : ${[
+            ...missing.student,
+            ...missing.company,
+          ].join(", ") || "des informations obligatoires"}`
       : integrityValid === null
         ? "Vérification de l’intégrité en cours."
         : !signatureHashMatches
@@ -362,13 +403,17 @@ export default function ResponsableConventionDetail() {
     .find((event) => event.type === "MODIFIED" && !event.invalidated);
 
   async function refreshAfterConflict(actionError) {
-    setError(actionError);
+    const mapped = mapConventionError(actionError);
+    setError({ ...actionError, message: mapped.message });
     setErrorAction("load");
-    if (actionError?.status === 409) {
+    if (mapped.kind === "refetch" || actionError?.status === 409) {
       try {
         applyConvention(await getConvention(conventionId));
       } catch (refreshError) {
-        setError(refreshError);
+        setError({
+          ...refreshError,
+          message: mapConventionError(refreshError).message,
+        });
       }
     }
   }
@@ -406,7 +451,8 @@ export default function ResponsableConventionDetail() {
     setBusy(true);
     setError(null);
     try {
-      applyConvention(await signConvention(conventionId));
+      await signConvention(conventionId);
+      applyConvention(await getConvention(conventionId));
       setDialog(null);
       setToast("Convention approuvée.");
     } catch (actionError) {
@@ -420,9 +466,8 @@ export default function ResponsableConventionDetail() {
     setBusy(true);
     setError(null);
     try {
-      applyConvention(
-        await rejectConvention(conventionId, { reason: rejectionReason }),
-      );
+      await rejectConvention(conventionId, { reason: rejectionReason });
+      applyConvention(await getConvention(conventionId));
       setDialog(null);
       setRejectionReason("");
       setToast("Convention refusée. Les signatures ont été annulées.");
@@ -446,23 +491,44 @@ export default function ResponsableConventionDetail() {
         )
         .map((field) => [field.key, draftStaticValues[field.key] ?? ""]),
     );
+    const correction = {};
+    if (Object.keys(staticValues).length) correction.staticValues = staticValues;
+    if (JSON.stringify(draftArticles) !== JSON.stringify(snapshot?.articles || [])) {
+      correction.articles = draftArticles;
+    }
+    let correctionSubmitted = false;
     try {
-      const updated = await correctConvention(conventionId, {
-        staticValues,
-        articles: draftArticles,
-      });
+      await correctConvention(conventionId, correction);
+      correctionSubmitted = true;
+      const updated = await getConvention(conventionId);
       applyConvention(updated);
       setCorrectionSaved(true);
       setToast(
         `Correction enregistrée · nouvelle empreinte ${updated.documentHash?.slice(0, 12) || "—"}.`,
       );
     } catch (actionError) {
-      setStaticErrors(actionError?.details?.messages || {});
-      if (actionError?.details?.fields?.includes("articles")) {
-        setArticleError(actionError.message);
+      const mapped = mapConventionError(actionError);
+      const fields = mapped.fields && typeof mapped.fields === "object"
+        ? mapped.fields
+        : {};
+      setStaticErrors(
+        Object.fromEntries(
+          Object.entries(fields)
+            .map(([key, message]) => [
+              key.startsWith("staticValues.") ? key.slice(13) : key,
+              message,
+            ])
+            .filter(([key]) => Object.hasOwn(draftStaticValues, key)),
+        ),
+      );
+      if (Object.keys(fields).some((key) => key.startsWith("articles"))) {
+        setArticleError(Object.values(fields).join(" "));
       }
-      setError(actionError);
-      setErrorAction("correct");
+      setError({ ...actionError, message: mapped.message });
+      setErrorAction(correctionSubmitted ? "load" : "correct");
+      if (!correctionSubmitted && (mapped.kind === "refetch" || actionError?.status === 409)) {
+        await refreshAfterConflict(actionError);
+      }
     } finally {
       setBusy(false);
     }
@@ -472,7 +538,8 @@ export default function ResponsableConventionDetail() {
     setBusy(true);
     setError(null);
     try {
-      applyConvention(await resubmitConvention(conventionId));
+      await resubmitConvention(conventionId);
+      applyConvention(await getConvention(conventionId));
       setDialog(null);
       setToast("Convention renvoyée. Le circuit recommence par l’étudiant.");
     } catch (actionError) {
@@ -488,7 +555,10 @@ export default function ResponsableConventionDetail() {
       const result = await getConventionPdfUrl(conventionId);
       window.open(result.url, "_blank", "noopener,noreferrer");
     } catch (downloadError) {
-      setError(downloadError);
+      setError({
+        ...downloadError,
+        message: mapConventionError(downloadError).message,
+      });
       setErrorAction("download");
     }
   }
@@ -615,6 +685,7 @@ export default function ResponsableConventionDetail() {
                           const message =
                             staticErrors[field.key] ||
                             staticValidationErrors[field.key];
+                          const masked = field.sensitive && !revealedStaticFields[field.key];
                           const id = `static-${field.key}`;
                           return (
                             <label
@@ -626,7 +697,7 @@ export default function ResponsableConventionDetail() {
                                 {field.label}
                                 {field.required && <b aria-hidden="true"> *</b>}
                               </span>
-                              {field.type === "textarea" ? (
+                              {field.type === "textarea" && !masked ? (
                                 <textarea
                                   id={id}
                                   value={draftStaticValues[field.key] ?? ""}
@@ -639,13 +710,28 @@ export default function ResponsableConventionDetail() {
                               ) : (
                                 <input
                                   id={id}
-                                  type={inputType(field.type)}
+                                  type={masked ? "password" : inputType(field.type)}
                                   value={draftStaticValues[field.key] ?? ""}
                                   aria-invalid={Boolean(message)}
                                   onChange={(event) =>
                                     updateStaticValue(field, event.target.value)
                                   }
                                 />
+                              )}
+                              {field.sensitive && (
+                                <button
+                                  className="paper-reveal-button"
+                                  type="button"
+                                  aria-pressed={Boolean(revealedStaticFields[field.key])}
+                                  onClick={() =>
+                                    setRevealedStaticFields((current) => ({
+                                      ...current,
+                                      [field.key]: !current[field.key],
+                                    }))
+                                  }
+                                >
+                                  {revealedStaticFields[field.key] ? "Masquer" : "Afficher"}
+                                </button>
                               )}
                               {message && (
                                 <small className="field-error" role="alert">
@@ -871,7 +957,7 @@ export default function ResponsableConventionDetail() {
       {dialog === "approve" && (
         <SignDialog
           open
-          fingerprint={convention.frozenHash?.slice(0, 12)}
+          fingerprint={convention.documentHash?.slice(0, 12)}
           title="Signer et approuver"
           body="Votre signature approuve définitivement la convention."
           acknowledgementLabel="J’ai lu la convention et je l’approuve"
@@ -903,12 +989,12 @@ export default function ResponsableConventionDetail() {
               rows={4}
               maxLength={1000}
               value={rejectionReason}
-              aria-invalid={Boolean(error?.details?.fields?.includes("reason"))}
+              aria-invalid={Boolean(error?.details?.fields?.reason)}
               onChange={(event) => setRejectionReason(event.target.value)}
             />
-            {error?.details?.fields?.includes("reason") && (
+            {error?.details?.fields?.reason && (
               <small className="field-error" role="alert">
-                {error.message}
+                {error.details.fields.reason}
               </small>
             )}
             <small>{rejectionReason.length} / 1000</small>

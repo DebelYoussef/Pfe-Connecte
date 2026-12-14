@@ -20,7 +20,9 @@ import Skeleton from "../../components/ui/Skeleton";
 import Toast from "../../components/ui/Toast";
 import Tooltip from "../../components/ui/Tooltip";
 import { AUTO_BINDINGS, etabName, resolveAuto } from "../../lib/conventionDocument";
+import { mapConventionError } from "../../lib/conventionErrors";
 import useUnsavedWarning from "../student/parts/useUnsavedWarning";
+import { REAL } from "../../services.conventions";
 import {
   getDefaultStructuredConventionTemplate,
   getStructuredConventionTemplate,
@@ -124,6 +126,126 @@ function editableTemplate(template) {
   delete content.version;
   delete content.createdAt;
   return content;
+}
+
+function templatePayload(template) {
+  const fieldKeys = [
+    "key",
+    "label",
+    "type",
+    "source",
+    "value",
+    "binding",
+    "required",
+    "sensitive",
+    "placeholder",
+    "helpText",
+  ];
+  return {
+    header: {
+      lines: [...(template.header?.lines || [])],
+      ...(template.header?.logoKey ? { logoKey: template.header.logoKey } : {}),
+    },
+    title: template.title,
+    sections: (template.sections || []).map((section) => ({
+      id: section.id,
+      title: section.title,
+      fields: (section.fields || []).map((field) =>
+        Object.fromEntries(
+          fieldKeys
+            .filter((key) => key in field)
+            .filter((key) => key !== "value" || field.source === "STATIC")
+            .filter((key) => key !== "binding" || field.source === "AUTO")
+            .map((key) => [key, field[key]]),
+        ),
+      ),
+    })),
+    articles: (template.articles || []).map(({ id, title, text }) => ({
+      id,
+      title,
+      text,
+    })),
+    signatories: (template.signatories || []).map(({ role, label, hint }) => ({
+      role,
+      label,
+      ...(hint !== undefined ? { hint } : {}),
+    })),
+    footer: {
+      code: template.footer?.code ?? "",
+      revision: template.footer?.revision ?? "",
+      edition: template.footer?.edition ?? "",
+    },
+  };
+}
+
+function mapTemplateValidationFields(fields, template) {
+  const mapped = [];
+  for (const [path, message] of Object.entries(fields || {})) {
+    let match = path.match(/^sections\.(\d+)\.fields\.(\d+)\.([^.]+)$/);
+    if (match) {
+      mapped.push({
+        path: `field:${match[1]}:${match[2]}:${match[3]}`,
+        message,
+      });
+      continue;
+    }
+    match = path.match(/^sections\.(\d+)(?:\.([^.]+))?$/);
+    if (match) {
+      const property = match[2];
+      mapped.push({
+        path: property === "fields"
+          ? `section:${match[1]}:fields`
+          : `section:${match[1]}:title`,
+        message,
+      });
+      continue;
+    }
+    match = path.match(/^articles\.(\d+)\.(title|text|id)$/);
+    if (match) {
+      mapped.push({
+        path: `article:${match[1]}:${match[2] === "text" ? "text" : "title"}`,
+        message,
+      });
+      continue;
+    }
+    match = path.match(/^signatories\.(\d+)\.(label|hint|role)$/);
+    if (match) {
+      mapped.push({
+        path: `signatory:${match[1]}:${match[2] === "hint" ? "hint" : "label"}`,
+        message,
+      });
+      continue;
+    }
+    match = path.match(/^footer\.(code|revision|edition)$/);
+    if (match) {
+      mapped.push({ path: `footer:${match[1]}`, message });
+      continue;
+    }
+    match = path.match(/^header\.lines\.\d+$/);
+    if (match) {
+      mapped.push({ path: "header:lines", message });
+      continue;
+    }
+    if (path === "sections" && /STUDENT/i.test(message)) {
+      mapped.push({ path: "template:student", message });
+    }
+    if (path === "sections" && /COMPANY/i.test(message)) {
+      mapped.push({ path: "template:company", message });
+    }
+    if (path === "sections" && !/STUDENT|COMPANY/i.test(message)) {
+      mapped.push({ path: "template:structure", message });
+    }
+    if (path === "articles") mapped.push({ path: "template:articles", message });
+    if (path === "signatories") {
+      (template?.signatories || []).forEach((_, index) =>
+        mapped.push({ path: `signatory:${index}:label`, message }),
+      );
+    }
+    if (path === "title") mapped.push({ path: "title", message });
+    if (path === "header") mapped.push({ path: "header:lines", message });
+    if (path === "template") mapped.push({ path: "template:structure", message });
+  }
+  return mapped;
 }
 
 function keyFromLabel(label) {
@@ -295,6 +417,7 @@ export default function ResponsableTemplate() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(null);
+  const [serverValidationErrors, setServerValidationErrors] = useState([]);
   const [assetError, setAssetError] = useState("");
   const [confirmation, setConfirmation] = useState(null);
   const [toast, setToast] = useState("");
@@ -308,6 +431,7 @@ export default function ResponsableTemplate() {
     const normalized = normalizeTemplate(value);
     setTemplate(normalized);
     setDraft(clone(normalized));
+    setServerValidationErrors([]);
   }, []);
 
   useEffect(() => {
@@ -317,7 +441,12 @@ export default function ResponsableTemplate() {
         if (active) applyTemplate(value);
       })
       .catch((loadError) => {
-        if (active) setError(loadError);
+        if (active) {
+          setError({
+            ...loadError,
+            message: mapConventionError(loadError).message,
+          });
+        }
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -327,7 +456,10 @@ export default function ResponsableTemplate() {
     };
   }, [applyTemplate, fetchTemplate]);
 
-  const errors = useMemo(() => validationErrors(draft), [draft]);
+  const errors = useMemo(
+    () => [...validationErrors(draft), ...serverValidationErrors],
+    [draft, serverValidationErrors],
+  );
   const errorsByPath = useMemo(() => {
     const result = new Map();
     for (const item of errors) {
@@ -375,6 +507,8 @@ export default function ResponsableTemplate() {
   const cancelDisabledReason = dirty ? "" : "Aucune modification à annuler.";
 
   function updateDraft(change) {
+    setServerValidationErrors([]);
+    setError((current) => current?.status === 400 ? null : current);
     setDraft((current) => current && change(current));
   }
 
@@ -574,7 +708,7 @@ export default function ResponsableTemplate() {
       updateHeader("logoUrl", reader.result);
     };
     reader.onerror = () => setAssetError("Impossible de lire ce fichier.");
-    // NOT IN API YET: store the logo as a data URL in the local convention template.
+    // NEEDS BACKEND: store the logo as a data URL only in the local mock template.
     reader.readAsDataURL(file);
   }
 
@@ -584,7 +718,10 @@ export default function ResponsableTemplate() {
     try {
       applyTemplate(await fetchTemplate());
     } catch (loadError) {
-      setError(loadError);
+      setError({
+        ...loadError,
+        message: mapConventionError(loadError).message,
+      });
     } finally {
       setLoading(false);
     }
@@ -593,16 +730,26 @@ export default function ResponsableTemplate() {
   async function saveTemplate() {
     setSaving(true);
     setError(null);
+    setServerValidationErrors([]);
     try {
-      const updated = await putStructuredConventionTemplate({
-        ...draft,
-        etab: template.etab,
-      });
+      const updated = await putStructuredConventionTemplate(templatePayload(draft));
       applyTemplate(updated);
       setConfirmation(null);
       setToast(`Version ${updated.version} enregistrée.`);
     } catch (saveError) {
-      setError(saveError);
+      const mapped = mapConventionError(saveError);
+      if (mapped.fields && typeof mapped.fields === "object") {
+        setServerValidationErrors(
+          mapTemplateValidationFields(mapped.fields, draft),
+        );
+        setConfirmation(null);
+      }
+      setError({
+        ...saveError,
+        message: mapped.fields
+          ? "Corrigez les champs signalés puis réessayez."
+          : mapped.message,
+      });
     } finally {
       setSaving(false);
     }
@@ -717,17 +864,20 @@ export default function ResponsableTemplate() {
               <small>Créée le {formatDate(template.createdAt)}</small>
             </div>
             <p className="template-builder-history-note">
-              {/* NOT IN API YET: the template service has no version-history endpoint. */}
+              {/* NEEDS BACKEND: there is no template version-history endpoint. */}
               L’historique des versions n’est pas encore disponible.
             </p>
-            <button
-              type="button"
-              className="secondary-button template-builder-restore"
-              onClick={() => setConfirmation({ type: "restore" })}
-            >
-              <RotateCcw size={15} aria-hidden="true" />
-              Restaurer le modèle par défaut
-            </button>
+            {/* NEEDS BACKEND: restoring a server default template has no API operation. */}
+            {!REAL.templates && (
+              <button
+                type="button"
+                className="secondary-button template-builder-restore"
+                onClick={() => setConfirmation({ type: "restore" })}
+              >
+                <RotateCcw size={15} aria-hidden="true" />
+                Restaurer le modèle par défaut
+              </button>
+            )}
           </div>
 
           <div className="template-builder-layout">
@@ -750,6 +900,7 @@ export default function ResponsableTemplate() {
                     updateDraft((current) => ({ ...current, title: event.target.value }))
                   }
                 />
+                <FieldError messages={errorsByPath.get("title")} />
 
                 <div className="template-builder-subheading">
                   <h4>Lignes d’en-tête</h4>
@@ -804,42 +955,46 @@ export default function ResponsableTemplate() {
                 ) : (
                   <p className="template-builder-empty">Aucune ligne d’en-tête. Ajoutez-en une pour l’afficher dans le document.</p>
                 )}
+                <FieldError messages={errorsByPath.get("header:lines")} />
 
-                <div className="template-builder-logo">
-                  <div>
-                    <strong>Logo de l’établissement</strong>
-                    <small>JPG ou PNG, 2 Mo maximum. L’image est stockée localement.</small>
-                  </div>
-                  <input
-                    ref={logoInputRef}
-                    className="template-builder-file-input"
-                    type="file"
-                    accept=".jpg,.jpeg,.png,image/jpeg,image/png"
-                    aria-label="Choisir le logo de l’établissement"
-                    onChange={handleLogoFile}
-                  />
-                  <button
-                    type="button"
-                    className="secondary-button"
-                    onClick={() => logoInputRef.current?.click()}
-                  >
-                    <Upload size={15} aria-hidden="true" />
-                    Choisir une image
-                  </button>
-                  {draft.header.logoUrl && (
-                    <div className="template-builder-logo-preview">
-                      <img src={draft.header.logoUrl} alt="Aperçu du logo" />
-                      <IconButton
-                        label="Supprimer le logo"
-                        tooltip="Supprimer le logo"
-                        onClick={() => updateHeader("logoUrl", "")}
-                      >
-                        <Trash2 size={15} aria-hidden="true" />
-                      </IconButton>
+                {/* NEEDS BACKEND: logo upload is unavailable in the template API. */}
+                {!REAL.templates && (
+                  <div className="template-builder-logo">
+                    <div>
+                      <strong>Logo de l’établissement</strong>
+                      <small>JPG ou PNG, 2 Mo maximum. L’image est stockée localement.</small>
                     </div>
-                  )}
-                  {assetError && <p className="template-builder-validation" role="alert">{assetError}</p>}
-                </div>
+                    <input
+                      ref={logoInputRef}
+                      className="template-builder-file-input"
+                      type="file"
+                      accept=".jpg,.jpeg,.png,image/jpeg,image/png"
+                      aria-label="Choisir le logo de l’établissement"
+                      onChange={handleLogoFile}
+                    />
+                    <button
+                      type="button"
+                      className="secondary-button"
+                      onClick={() => logoInputRef.current?.click()}
+                    >
+                      <Upload size={15} aria-hidden="true" />
+                      Choisir une image
+                    </button>
+                    {draft.header.logoUrl && (
+                      <div className="template-builder-logo-preview">
+                        <img src={draft.header.logoUrl} alt="Aperçu du logo" />
+                        <IconButton
+                          label="Supprimer le logo"
+                          tooltip="Supprimer le logo"
+                          onClick={() => updateHeader("logoUrl", "")}
+                        >
+                          <Trash2 size={15} aria-hidden="true" />
+                        </IconButton>
+                      </div>
+                    )}
+                    {assetError && <p className="template-builder-validation" role="alert">{assetError}</p>}
+                  </div>
+                )}
               </section>
 
               <section className="template-builder-card">
@@ -902,6 +1057,8 @@ export default function ResponsableTemplate() {
                             </IconButton>
                           </div>
                         </div>
+                        <FieldError messages={errorsByPath.get(`section:${sectionIndex}:title`)} />
+                        <FieldError messages={errorsByPath.get(`section:${sectionIndex}:fields`)} />
 
                         {section.fields.length ? (
                           <div className="template-builder-fields">
@@ -1127,6 +1284,8 @@ export default function ResponsableTemplate() {
                 )}
                 {errorsByPath.get("template:student") && <FieldError messages={errorsByPath.get("template:student")} />}
                 {errorsByPath.get("template:company") && <FieldError messages={errorsByPath.get("template:company")} />}
+                <FieldError messages={errorsByPath.get("template:structure")} />
+                <FieldError messages={errorsByPath.get("template:articles")} />
               </section>
 
               <section className="template-builder-card">
@@ -1195,6 +1354,7 @@ export default function ResponsableTemplate() {
                           value={article.text || ""}
                           onChange={(event) => updateArticle(index, "text", event.target.value)}
                         />
+                        <FieldError messages={errorsByPath.get(`article:${index}:text`)} />
                       </section>
                     ))}
                   </div>
@@ -1224,6 +1384,7 @@ export default function ResponsableTemplate() {
                         value={signatory.label || ""}
                         onChange={(event) => updateSignatory(signatory.role, "label", event.target.value)}
                       />
+                      <FieldError messages={errorsByPath.get(`signatory:${index}:label`)} />
                       <label className="template-builder-label" htmlFor={`${idPrefix}-sign-hint-${signatory.role}`}>Indication</label>
                       <input
                         id={`${idPrefix}-sign-hint-${signatory.role}`}
@@ -1231,6 +1392,7 @@ export default function ResponsableTemplate() {
                         value={signatory.hint || ""}
                         onChange={(event) => updateSignatory(signatory.role, "hint", event.target.value)}
                       />
+                      <FieldError messages={errorsByPath.get(`signatory:${index}:hint`)} />
                     </fieldset>
                   ))}
                 </div>
@@ -1248,6 +1410,7 @@ export default function ResponsableTemplate() {
                         value={draft.footer[property] || ""}
                         onChange={(event) => updateFooter(property, event.target.value)}
                       />
+                      <FieldError messages={errorsByPath.get(`footer:${property}`)} />
                     </div>
                   ))}
                 </div>
@@ -1268,6 +1431,8 @@ export default function ResponsableTemplate() {
                         disabled={!dirty || saving}
                         onClick={() => {
                           setDraft(clone(template));
+                          setServerValidationErrors([]);
+                          setError((current) => current?.status === 400 ? null : current);
                           setAssetError("");
                           setExpandedField(null);
                         }}

@@ -8,6 +8,7 @@ import ConfirmDialog from "../ui/ConfirmDialog";
 import IconButton from "../ui/IconButton";
 import ThemeToggle from "../ThemeToggle";
 import Breadcrumbs from "../ui/Breadcrumbs";
+import ErrorBanner from "../ErrorBanner";
 
 function initialsFor(user) {
   return (
@@ -27,6 +28,7 @@ function ShellContent({
   navItems,
   profilePath,
   notificationRouteMap,
+  errorBanner,
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [logoutOpen, setLogoutOpen] = useState(false);
@@ -162,6 +164,7 @@ function ShellContent({
           </div>
         </header>
         <main className="student-content">
+          {errorBanner && <ErrorBanner {...errorBanner} />}
           <Outlet context={{ notificationRouteMap, homePath: basePath }} />
         </main>
       </div>
@@ -183,6 +186,7 @@ export default function AppShell({
   profilePath,
   notificationRouteMap,
   notificationService,
+  errorBanner,
 }) {
   return (
     <NotificationsProvider service={notificationService}>
@@ -191,6 +195,7 @@ export default function AppShell({
         navItems={navItems}
         profilePath={profilePath}
         notificationRouteMap={notificationRouteMap}
+        errorBanner={errorBanner}
       />
     </NotificationsProvider>
   );

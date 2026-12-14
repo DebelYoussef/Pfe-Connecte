@@ -4,8 +4,13 @@
   python infra/seed.py --dry-run   # only print counts
 
 200 students, 40 companies, 30 teachers, 2 responsables, 1 admin, 120 offers,
-100 archived subjects, 3 institutions with templates and settings.
+100 archived subjects, 3 institutions, each with the structured convention template version 1
+(Appendix A of docs/schema.md, Reference CONV_TEMPLATE "{etab}#v1") and its SETTINGS item
+{deadline, deadlineEnabled, templateVersion = 1}. No convention is seeded: they are created through the API.
 Every user has gsiAll = "ALL" (partition key of the Users.allByCreatedAt index).
+Offers carry companyName (copied from the seeded company) and workMode (ONSITE, HYBRID, REMOTE in
+turn). Some users carry a bio and links; a few students also have a skills list as always. No CV file
+and no cv* attribute is seeded (a CV is uploaded through the API: Users.cvUploadedAt decides).
 Institut C (ETAB3) has no responsable and its department GENIE has no specialty, so the admin
 warnings can be tested: run_config_health opens INSTITUTION_WITHOUT_RESPONSABLE#ETAB3 and
 DEPARTMENT_WITHOUT_SPECIALTY#ETAB3#GENIE.
@@ -34,6 +39,13 @@ DEPARTMENTS = {"INFO": "Informatique", "TELECOM": "Télécommunications"}
 EMPTY_DEPARTMENTS = {"ETAB3": {"GENIE": "Génie civil"}}  # no specialty
 SPECIALTIES = ["Génie logiciel", "Réseaux", "Data science", "Systèmes embarqués"]
 GOUVERNORATS = ["Tunis", "Sousse", "Sfax", "Monastir", "Nabeul", "Gabès", "Gafsa", "Bizerte"]
+WORK_MODES = ["ONSITE", "HYBRID", "REMOTE"]
+BIOS = [
+    "Étudiant en dernière année, passionné par le développement logiciel et le cloud.",
+    "À la recherche d'un stage de fin d'études en data ou en DevOps.",
+    "Curieux et rigoureux, j'aime les projets d'équipe et les défis techniques.",
+    "Intéressé par l'IoT et les systèmes embarqués, avec une première expérience en projet de groupe.",
+]
 SKILLS = ["python", "java", "aws", "docker", "react", "sql", "spring", "linux", "kubernetes",
           "django", "typescript", "git", "mongodb", "c++", "iot", "networking", "tensorflow",
           "pandas", "node", "angular"]
@@ -42,9 +54,107 @@ DOMAINS = ["Application web", "Pipeline de données", "Plateforme cloud", "Syst�
            "Chatbot"]
 SECTORS = ["de santé", "bancaire", "e-commerce", "logistique", "éducation", "agricole",
            "touristique", "industriel"]
-TEMPLATE = ("CONVENTION DE STAGE\n\nEntre {{etab}}, l'étudiant {{student}} et l'entreprise "
-            "{{company}}, pour le sujet « {{subject}} », du {{startDate}} au {{endDate}} "
-            "({{durationWeeks}} semaines).")
+def _field(key, label, type_, source, required=False, sensitive=False, **extra):
+    """One template field, written the way Appendix A of docs/schema.md writes it."""
+    return {"key": key, "label": label, "type": type_, "source": source, "required": required,
+            "sensitive": sensitive, **extra}
+
+
+def default_template():
+    """Appendix A of docs/schema.md: the structured template, version 1, for every institution.
+
+    It is the exact body of PUT /v1/templates/convention (ConventionTemplateInput): 5 required STUDENT
+    and 13 required COMPANY fields. The 12 articles, the header lines, the footer metadata and the
+    institution's STATIC values are placeholders that the team and each responsable replace (no legal
+    text is invented here). A fresh structure at every call: nobody shares a mutable object.
+    """
+    return {
+        "header": {"lines": [
+            "République Tunisienne",
+            "Ministère de l'Enseignement Supérieur et de la Recherche Scientifique",
+            "[Nom de l'établissement]",
+        ]},
+        "title": "Convention de stage",
+        "sections": [
+        {"id": "etab_origine", "title": "Établissement d'origine", "fields": [
+            _field("orig_name", "Établissement", "text", "STATIC",
+                   value="[Nom de l'établissement]"),
+            _field("orig_address", "Adresse", "text", "STATIC",
+                   value="(à renseigner par le responsable)"),
+            _field("orig_phone", "Téléphone", "phone", "STATIC",
+                   value="(à renseigner par le responsable)"),
+            _field("orig_email", "E-mail", "email", "STATIC", value="stages@etablissement.example"),
+            _field("orig_representative", "Représenté par", "text", "STATIC",
+                   value="(à renseigner par le responsable)"),
+            _field("orig_representative_title", "En qualité de", "text", "STATIC",
+                   value="(à renseigner par le responsable)"),
+        ]},
+        {"id": "etab_accueil", "title": "Établissement d'accueil", "fields": [
+            _field("company_name", "Raison sociale", "text", "AUTO", binding="company.name"),
+            _field("company_address", "Adresse", "text", "COMPANY",
+                   required=True, placeholder="Rue, ville, code postal"),
+            _field("company_phone", "Téléphone", "phone", "COMPANY", required=True),
+            _field("company_email", "E-mail", "email", "COMPANY", required=True),
+            _field("company_representative", "Représenté par", "text", "COMPANY", required=True),
+            _field("company_representative_title", "En qualité de", "text", "COMPANY",
+                   required=True),
+        ]},
+        {"id": "eleve", "title": "L'élève stagiaire", "fields": [
+            _field("student_full_name", "Nom et prénom", "text", "AUTO",
+                   binding="student.fullName"),
+            _field("student_email", "E-mail", "email", "AUTO", binding="student.email"),
+            _field("student_department", "Département", "text", "AUTO",
+                   binding="student.department"),
+            _field("student_specialty", "Spécialité", "text", "AUTO", binding="student.specialty"),
+            _field("student_level", "Niveau d'études", "text", "STUDENT",
+                   required=True, placeholder="Ex. 3e année"),
+            _field("student_birth_date", "Date de naissance", "date", "STUDENT", required=True),
+            _field("student_birth_place", "Lieu de naissance", "text", "STUDENT", required=True),
+            _field("student_phone", "Téléphone", "phone", "STUDENT", required=True),
+            _field("student_address", "Adresse", "text", "STUDENT", required=True),
+            _field("student_cin", "N° de la CIN", "text", "STUDENT",
+                   sensitive=True, helpText="Facultatif si vous fournissez un passeport"),
+            _field("student_passport", "N° du passeport", "text", "STUDENT",
+                   sensitive=True, helpText="Facultatif si vous fournissez une CIN"),
+        ]},
+        {"id": "encadrant", "title": "Réservé à l'encadrant en entreprise", "fields": [
+            _field("supervisor_name", "Nom et prénom", "text", "COMPANY", required=True),
+            _field("supervisor_title", "Fonction", "text", "COMPANY", required=True),
+            _field("supervisor_email", "E-mail", "email", "COMPANY", required=True),
+            _field("supervisor_phone", "Téléphone", "phone", "COMPANY", required=True),
+        ]},
+        {"id": "periode", "title": "Période du stage", "fields": [
+            _field("start_date", "Date de début", "date", "COMPANY", required=True),
+            _field("end_date", "Date de fin", "date", "COMPANY", required=True),
+            _field("duration_weeks", "Durée (semaines)", "number", "AUTO",
+                   binding="offer.durationWeeks"),
+        ]},
+        {"id": "sujet", "title": "Sujet", "fields": [
+            _field("subject_title", "Titre du sujet", "text", "AUTO", binding="offer.title"),
+            _field("subject_objective", "Objectif du stage", "textarea", "COMPANY", required=True),
+            _field("subject_environment", "Environnement de travail", "textarea", "COMPANY",
+                   required=True),
+        ]},
+        ],
+        "articles": [
+            {"id": f"art{n}", "title": f"Article {n} — [titre à remplacer]",
+             "text": "[Texte juridique à coller par l'équipe : ne pas inventer le contenu]"}
+            for n in range(1, 13)
+        ],
+        "signatories": [
+            {"role": "ETU", "label": "L'élève stagiaire",
+             "hint": "Signature de l'élève"},
+            {"role": "ENT", "label": "L'entreprise d'accueil",
+             "hint": "Signature et cachet de l'entreprise"},
+            {"role": "RESP", "label": "Le responsable de l'établissement",
+             "hint": "Signature et cachet de l'établissement"},
+        ],
+        "footer": {
+            "code": "FO-PFE-01",
+            "revision": "00",
+            "edition": "2026",
+        },
+    }
 
 
 def uid(kind, i):
@@ -71,21 +181,35 @@ def build(password_hash):
         accounts.setdefault(role, email)
         return item
 
-    user("admin", 1, "ADM", firstName="Admin", lastName="Demo")
+    user("admin", 1, "ADM", firstName="Admin", lastName="Demo",
+         bio="Administrateur de la plateforme PFE Connect.")
     for n, etab in enumerate(etab_ids, 1):
-        user("resp", n, "RESP", etab=etab, firstName="Responsable", lastName=f"{n}")
+        user("resp", n, "RESP", etab=etab, firstName="Responsable", lastName=f"{n}",
+             **({"bio": "Responsable des stages de l'établissement."} if n == 1 else {}))
     for i in range(1, 31):
+        extra = {"bio": "Enseignant encadrant en génie logiciel.",
+                 "links": {"linkedin": f"https://www.linkedin.com/in/enseignant-{i}"}} if i <= 2 else {}
         user("ens", i, "ENS", etab=etab_ids[i % 2], firstName="Enseignant", lastName=f"{i}",
-             expertise=set(rng.sample(SKILLS, 3)))
-    companies = [user("ent", i, "ENT", companyName=f"Entreprise {i}", lastName=f"{i}")
+             expertise=set(rng.sample(SKILLS, 3)), **extra)
+    companies = [user("ent", i, "ENT", companyName=f"Entreprise {i}", lastName=f"{i}",
+                      **({"bio": f"Entreprise {i}, acteur du numérique en Tunisie.",
+                          "links": {"portfolio": f"https://entreprise{i}.example.com"}}
+                         if i <= 3 else {}))
                  for i in range(1, 41)]
     for i in range(1, 201):
         etab = etab_ids[i % 2]
+        extra = {}
+        if i % 10 == 0:  # 20 students with a bio and links (no CV: uploaded through the API)
+            extra["bio"] = BIOS[(i // 10) % len(BIOS)]
+            extra["links"] = {"linkedin": f"https://www.linkedin.com/in/etudiant-{i}",
+                              "github": f"https://github.com/etudiant-{i}"}
+            if i % 20 == 0:
+                extra["links"]["portfolio"] = f"https://etudiant{i}.example.com"
         user("etu", i, "ETU", etab=etab, firstName="Etudiant", lastName=f"{i}",
              department=rng.choice(list(DEPARTMENTS)),
              specialty=specialty_code(rng.choice(SPECIALTIES)),
              skills={normalize(s) for s in rng.sample(SKILLS, rng.randint(3, 5))},
-             gouvernorat=rng.choice(GOUVERNORATS), activeCount=0, sansStageEtab=etab)
+             gouvernorat=rng.choice(GOUVERNORATS), activeCount=0, sansStageEtab=etab, **extra)
 
     for n in range(120):
         company = companies[n % 40]
@@ -97,6 +221,7 @@ def build(password_hash):
             "title": f"{rng.choice(DOMAINS)} {rng.choice(SECTORS)}",
             "description": f"Stage de fin d'études autour de {', '.join(skills)}.",
             "keywords": set(skills[:3]), "skills": set(skills), "gouvernorat": gouv,
+            "companyName": company["companyName"], "workMode": WORK_MODES[n % len(WORK_MODES)],
             "durationWeeks": rng.choice([12, 16, 20]), "status": "OPEN",
             "gouvernoratCreatedAt": f"{gouv}#{created}",
             "similar": [], "createdAt": created})
@@ -112,8 +237,8 @@ def build(password_hash):
     for etab, name in {**ETABS, **EMPTY_ETABS}.items():
         items["Reference"] += [
             {"type": "ETAB", "id": etab, "name": name},
-            {"type": "CONV_TEMPLATE", "id": f"{etab}#v1", "text": TEMPLATE,
-             "createdAt": CREATED},
+            {"type": "CONV_TEMPLATE", "id": f"{etab}#v1", "version": 1,
+             "structure": default_template(), "createdAt": CREATED},
             {"type": "SETTINGS", "id": etab, "deadline": "2027-02-15",
              "deadlineEnabled": True, "templateVersion": 1},
         ]
@@ -153,7 +278,8 @@ if __name__ == "__main__":
     print("\nAdmin warnings to expect after run_config_health (2 issues, 1 notification each per admin):")
     print("  INSTITUTION_WITHOUT_RESPONSABLE#ETAB3")
     print("  DEPARTMENT_WITHOUT_SPECIALTY#ETAB3#GENIE")
-    print("\nREMINDER: the Users table gained 2 GSIs (byRole, allByCreatedAt) and gsiAll: "
+    print("\nREMINDER: the Users table gained 2 GSIs (byRole, allByCreatedAt) and gsiAll, Reports gained "
+          "byCompany and byTeacher, and the four Conventions indexes now project INCLUDE: "
           "existing tables need teardown, deploy, seed.")
     print(f"\nTest accounts (password: {PASSWORD})")
     for role, email in accounts.items():

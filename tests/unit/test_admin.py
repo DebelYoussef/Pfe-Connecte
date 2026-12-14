@@ -6,7 +6,7 @@ import sys
 import boto3
 import pytest
 
-from conftest import C, INFRA, call, load_handler, token_for
+from support import C, INFRA, call, calls, ddb, load_handler, stack, token_for  # noqa: F401
 from common import auth as authlib
 from common.config_health import run_config_health
 
@@ -590,3 +590,74 @@ def test_count_follows_pagination(world, monkeypatch):
             return pages.pop(0)
 
     assert admin._count(Fake(), IndexName="byRole") == 5 and not pages
+
+
+# ------------------------------------------------------- institutions: include=counts
+COUNT_KEYS = {"departments", "specialties", "responsables", "teachers", "students"}
+
+
+def test_institutions_include_counts(world):
+    status, body = a("GET /v1/admin/institutions", query={"include": "counts"})
+    assert status == 200 and body["nextCursor"] is None
+    counts = {i["id"]: i["counts"] for i in body["items"]}
+    assert counts["ETAB1"] == {"departments": 1, "specialties": 1, "responsables": 1,
+                               "teachers": 1, "students": 1}
+    assert counts["ETAB2"] == {"departments": 1, "specialties": 1, "responsables": 1,
+                               "teachers": 0, "students": 0}
+    assert counts["ETAB3"] == {"departments": 1, "specialties": 0, "responsables": 0,
+                               "teachers": 0, "students": 0}
+    assert all(set(c) == COUNT_KEYS for c in counts.values())
+    assert [i["name"] for i in body["items"]] == ["Institut A", "Institut B", "Institut C"]
+
+
+def test_institution_counts_use_existing_indexes_and_an_exact_prefix(world, calls):
+    put_ref(world, "ETAB", "ETAB10", "Institut J")  # "ETAB1" must not match "ETAB10#..."
+    put_ref(world, "DEPARTMENT", "ETAB10#INFO", "Informatique J")
+    put_user(world, "ens-10", "ENS", etab="ETAB10", created="2026-01-01T00:00:08Z")
+    body = a("GET /v1/admin/institutions", query={"include": "counts"})[1]
+    counts = {i["id"]: i["counts"] for i in body["items"]}
+    assert counts["ETAB1"]["departments"] == 1 and counts["ETAB1"]["teachers"] == 1
+    assert counts["ETAB10"] == {"departments": 1, "specialties": 0, "responsables": 0,
+                                "teachers": 1, "students": 0}
+    # users: three byEtabRole COUNT queries per institution; reference: key-prefix queries; no scan
+    assert calls.count(("pfe-connect-Users", "byEtabRole")) == 3 * len(body["items"])
+    assert not [c for c in calls if c[0] == "pfe-connect-Users" and c[1] != "byEtabRole"]
+
+
+def test_institutions_without_include_are_not_counted(world, calls):
+    items = a("GET /v1/admin/institutions")[1]["items"]
+    assert all("counts" not in i for i in items)
+    assert ("pfe-connect-Users", "byEtabRole") not in calls
+    assert all("counts" not in i for i in a("GET /v1/admin/institutions", query={"include": ""})[1]["items"])
+
+
+def test_institutions_include_is_validated(world):
+    status, body = a("GET /v1/admin/institutions", query={"include": "everything"})
+    assert status == 400 and body["error"]["details"]["field"] == "include"
+    assert a("GET /v1/admin/institutions", query={"bogus": "1"})[0] == 400
+
+
+def test_institution_counts_only_cover_the_page(world, calls):
+    page1 = a("GET /v1/admin/institutions", query={"include": "counts", "limit": "2"})[1]
+    assert [i["id"] for i in page1["items"]] == ["ETAB1", "ETAB2"] and page1["nextCursor"]
+    assert all(set(i["counts"]) == COUNT_KEYS for i in page1["items"])
+    assert calls.count(("pfe-connect-Users", "byEtabRole")) == 6
+    page2 = a("GET /v1/admin/institutions", query={"include": "counts", "limit": "2",
+                                                   "cursor": page1["nextCursor"]})[1]
+    assert [i["id"] for i in page2["items"]] == ["ETAB3"] and page2["items"][0]["counts"]["departments"] == 1
+
+
+# ---------------------------------------------------- users: bio, links and cv in the list
+def test_user_list_shows_bio_links_and_cv_metadata_but_never_the_s3_key(world):
+    put_user(world, "etu-2", "ETU", etab="ETAB1", created="2026-01-01T00:00:09Z", department="INFO",
+             specialty="IA", gouvernorat="Tunis", activeCount=0, bio="Hello",
+             links={"github": "https://github.com/x", "twitter": "https://x.com/leak"},
+             cvFileName="cv.pdf", cvSize=1234, cvUploadedAt="2026-10-01T00:00:00Z",
+             cvKey="cvs/etu-2/cv.pdf")
+    items = {u["userId"]: u for u in a("GET /v1/admin/users")[1]["items"]}
+    student = items["etu-2"]
+    assert student["bio"] == "Hello" and student["links"] == {"github": "https://github.com/x"}
+    assert student["cv"] == {"fileName": "cv.pdf", "size": 1234, "uploadedAt": "2026-10-01T00:00:00Z"}
+    assert "cvKey" not in student and "cvs/" not in json.dumps(student)
+    assert items["etu-1"]["cv"] is None and items["etu-1"]["bio"] == "" and items["etu-1"]["links"] == {}
+    assert "cv" not in items["ent-1"] and items["ent-1"]["links"] == {}

@@ -32,6 +32,7 @@ def ddb(monkeypatch):
     monkeypatch.setenv("AWS_ACCESS_KEY_ID", "testing")
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "testing")
     monkeypatch.setenv("TABLE_OFFERS", "pfe-connect-Offers")
+    monkeypatch.setenv("TABLE_USERS", "pfe-connect-Users")  # create reads the caller's companyName
     monkeypatch.setenv("JWT_SECRET", "test-secret")
     db._resource = None
     db._client = None
@@ -51,6 +52,15 @@ def ddb(monkeypatch):
             GlobalSecondaryIndexes=[gsi("byCompany", "companyId", "createdAt"),
                                     gsi("openByRegion", "status", "gouvernoratCreatedAt")],
         )
+        boto3.client("dynamodb").create_table(
+            TableName="pfe-connect-Users",
+            BillingMode="PAY_PER_REQUEST",
+            KeySchema=[{"AttributeName": "userId", "KeyType": "HASH"}],
+            AttributeDefinitions=[{"AttributeName": "userId", "AttributeType": "S"}],
+        )
+        users = boto3.resource("dynamodb").Table("pfe-connect-Users")
+        users.put_item(Item={"userId": "ent-1", "role": "ENT", "companyName": "Acme"})
+        users.put_item(Item={"userId": "ent-2", "role": "ENT", "companyName": "Beta"})
         yield boto3.resource("dynamodb").Table("pfe-connect-Offers")
     db._resource = None
     db._client = None
@@ -198,3 +208,121 @@ def test_unknown_offer_is_404(ddb):
 def test_recommendations_stub(ddb):
     assert call("GET /v1/students/me/recommendations", tok("ETU", "stu-1")) == (200, {"items": []})
     assert call("GET /v1/students/me/recommendations", tok("ENT", "ent-1"))[0] == 403
+
+
+# ======================================== workMode, companyName snapshot, legacy offers
+def users_table():
+    return boto3.resource("dynamodb").Table("pfe-connect-Users")
+
+
+def raw_offer(table, offer_id, company_id, created="2026-09-10T10:00:00Z", gouvernorat="Tunis", **attrs):
+    """An offer written straight into the table (legacy shapes, fixed dates)."""
+    table.put_item(Item={
+        "offerId": offer_id, "companyId": company_id, "title": offer_id, "description": "d",
+        "skills": {"python"}, "keywords": {"python"}, "gouvernorat": gouvernorat, "durationWeeks": 12,
+        "status": "OPEN", "similar": [], "createdAt": created,
+        "gouvernoratCreatedAt": f"{gouvernorat}#{created}", **attrs})
+
+
+def offer_ids(page):
+    return [o["offerId"] for o in page["items"]]
+
+
+def test_create_defaults_to_onsite_and_copies_company_name(ddb):
+    offer = make_offer(tok("ENT", "ent-1"))
+    assert offer["workMode"] == "ONSITE" and offer["companyName"] == "Acme"
+    stored = ddb.get_item(Key={"offerId": offer["offerId"]})["Item"]
+    assert stored["workMode"] == "ONSITE" and stored["companyName"] == "Acme"
+
+
+def test_create_accepts_work_mode_and_rejects_unknown_value(ddb):
+    ent = tok("ENT", "ent-1")
+    assert make_offer(ent, workMode="REMOTE")["workMode"] == "REMOTE"
+    status, body = call("POST /v1/offers", ent, {**OFFER, "workMode": "MOON"})
+    assert status == 400 and body["error"]["details"]["field"] == "workMode"
+
+
+def test_company_name_falls_back_to_full_name_then_email(ddb):
+    users_table().put_item(Item={"userId": "ent-3", "role": "ENT", "firstName": "Jane",
+                                 "lastName": "Doe", "email": "jane@acme.tn"})
+    users_table().put_item(Item={"userId": "ent-4", "role": "ENT", "firstName": "", "lastName": "",
+                                 "email": "x@y.tn"})
+    assert make_offer(tok("ENT", "ent-3"))["companyName"] == "Jane Doe"
+    assert make_offer(tok("ENT", "ent-4"))["companyName"] == "x@y.tn"
+
+
+def test_create_without_a_users_item_is_404(ddb):
+    status, body = call("POST /v1/offers", tok("ENT", "ghost"), OFFER)
+    assert status == 404 and ddb.scan()["Items"] == []
+
+
+def test_company_name_is_a_snapshot(ddb):
+    offer = make_offer(tok("ENT", "ent-1"))
+    users_table().update_item(Key={"userId": "ent-1"}, UpdateExpression="SET companyName = :n",
+                              ExpressionAttributeValues={":n": "Renamed"})
+    got = call("GET /v1/offers/{id}", tok("ETU", "stu-1"), path={"id": offer["offerId"]})[1]
+    assert got["companyName"] == "Acme"
+
+
+def test_patch_changes_work_mode_and_validates(ddb):
+    ent = tok("ENT", "ent-1")
+    offer = make_offer(ent)
+    status, body = patch(ent, offer["offerId"], {"workMode": "HYBRID"})
+    assert status == 200 and body["workMode"] == "HYBRID" and body["companyName"] == "Acme"
+    assert ddb.get_item(Key={"offerId": offer["offerId"]})["Item"]["workMode"] == "HYBRID"
+    assert patch(ent, offer["offerId"], {"workMode": "x"})[0] == 400
+
+
+def test_legacy_offer_reads_as_onsite_everywhere(ddb):
+    raw_offer(ddb, "old", "ent-1")  # no workMode, no companyName
+    stu = tok("ETU", "stu-1")
+    got = call("GET /v1/offers/{id}", stu, path={"id": "old"})[1]
+    assert got["workMode"] == "ONSITE" and "companyName" not in got
+    assert call("GET /v1/offers", stu)[1]["items"][0]["workMode"] == "ONSITE"
+
+
+def seed_work_modes(ddb):
+    raw_offer(ddb, "a", "ent-1", "2026-09-01T00:00:00Z", workMode="REMOTE")
+    raw_offer(ddb, "b", "ent-1", "2026-09-02T00:00:00Z", workMode="HYBRID")
+    raw_offer(ddb, "c", "ent-1", "2026-09-03T00:00:00Z")  # legacy: ONSITE
+    raw_offer(ddb, "d", "ent-1", "2026-09-04T00:00:00Z", gouvernorat="Sfax", workMode="ONSITE")
+    raw_offer(ddb, "e", "ent-2", "2026-09-05T00:00:00Z", workMode="HYBRID", status="CLOSED")
+
+
+def test_list_filters_by_work_mode_on_open_offers(ddb):
+    seed_work_modes(ddb)
+    stu = tok("ETU", "stu-1")
+    # the index sorts by "<gouvernorat>#<createdAt>" descending: Tunis before Sfax
+    assert offer_ids(call("GET /v1/offers", stu, query={"workMode": "ONSITE"})[1]) == ["c", "d"]
+    assert offer_ids(call("GET /v1/offers", stu, query={"workMode": "HYBRID"})[1]) == ["b"]
+    assert offer_ids(call("GET /v1/offers", stu, query={"workMode": "REMOTE"})[1]) == ["a"]
+    both = call("GET /v1/offers", stu, query={"workMode": "ONSITE", "gouvernorat": "Tunis"})[1]
+    assert offer_ids(both) == ["c"]
+    status, body = call("GET /v1/offers", stu, query={"workMode": "MOON"})
+    assert status == 400 and body["error"]["details"]["field"] == "workMode"
+
+
+def test_list_filters_company_own_offers_of_any_status(ddb):
+    seed_work_modes(ddb)
+    ent2 = tok("ENT", "ent-2")
+    assert offer_ids(call("GET /v1/offers", ent2, query={"mine": "true", "workMode": "HYBRID"})[1]) == ["e"]
+    ent1 = tok("ENT", "ent-1")
+    page = call("GET /v1/offers", ent1, query={"mine": "true", "workMode": "ONSITE",
+                                               "gouvernorat": "Tunis"})[1]
+    assert offer_ids(page) == ["c"]
+
+
+def test_filtered_pages_are_filled_up_to_limit(ddb):
+    for n in range(10):  # only every 4th offer matches: a naive page of 2 would often come back short
+        raw_offer(ddb, f"o{n}", "ent-1", f"2026-09-{n + 1:02d}T00:00:00Z",
+                  workMode="REMOTE" if n % 4 == 0 else "HYBRID")
+    stu, got, cursor = tok("ETU", "stu-1"), [], None
+    for _ in range(5):
+        query = {"workMode": "REMOTE", "limit": "2", **({"cursor": cursor} if cursor else {})}
+        page = call("GET /v1/offers", stu, query=query)[1]
+        got += offer_ids(page)
+        cursor = page["nextCursor"]
+        if not cursor:
+            break
+        assert len(page["items"]) == 2
+    assert sorted(got) == ["o0", "o4", "o8"]

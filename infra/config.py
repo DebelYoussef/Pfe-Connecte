@@ -15,6 +15,29 @@ LAMBDA_MEMORY = 256
 API_NAME = f"{PREFIX}-api"
 BUCKETS = ["reports", "conventions", "frontend"]
 
+# ------------------------------------------------------------------------------------ PDF
+# reportlab and Pillow are the ONE exception to "boto3 and the standard library only". They are
+# NOT in every Lambda: only the Lambdas of PDF_LAMBDAS get them, from a layer (default) or vendored
+# into their own zip.
+#   True : vendor the packages into the conventions zip (use it when the Learner Lab denies
+#          lambda:PublishLayerVersion; deploy.py says so when that happens).
+PDF_BUNDLE_INSTEAD_OF_LAYER = False
+PDF_LAMBDAS = ("conventions",)
+PDF_LAYER_NAME = f"{PREFIX}-pdf"
+PDF_LAYER_REQUIREMENTS = ROOT / "infra" / "layer" / "requirements-layer.txt"
+PDF_LAMBDA_MEMORY = 512
+DEFAULT_PUBLIC_APP_URL = "http://localhost:5173"
+# S3 lifecycle: the previews of the documents bucket are cached by hash and expire after a day.
+PREVIEWS_PREFIX = "previews/"
+PREVIEWS_EXPIRATION_DAYS = 1
+# Stage throttling of the public routes (API Gateway RouteSettings: shared by every container).
+THROTTLED_ROUTES = {"GET /v1/verify/{id}": {"burst": 20, "rate": 10}}
+
+
+def public_app_url():
+    """PUBLIC_APP_URL of the machine that runs deploy.py: the base of the QR code of a final PDF."""
+    return (os.environ.get("PUBLIC_APP_URL") or DEFAULT_PUBLIC_APP_URL).rstrip("/")
+
 
 def _t(hash_key, range_key=None, hash_type="S", range_type="S", gsis=()):
     return {"hash": (hash_key, hash_type),
@@ -22,9 +45,28 @@ def _t(hash_key, range_key=None, hash_type="S", range_type="S", gsis=()):
             "gsis": list(gsis)}
 
 
-def _g(name, hash_key, range_key=None):
+def _g(name, hash_key, range_key=None, include=None):
+    """include=None: projection ALL. include=[...]: projection INCLUDE with those attributes."""
     return {"name": name, "hash": (hash_key, "S"),
-            "range": (range_key, "S") if range_key else None}
+            "range": (range_key, "S") if range_key else None,
+            "include": list(include) if include else None}
+
+
+# schema.md 4.4: the Conventions indexes project a summary (never templateSnapshot or values: a field
+# update must not rewrite the 30 KB snapshot into the indexes). The keys of the table and of the index
+# are projected automatically. DynamoDB allows at most 20 non-key attributes per index (100 per table,
+# moto does not check it: test_infra_config does).
+# The list of 4.4 leaves out companyId, templateVersion and signatures, which openapi.yaml marks as
+# required in listConventions: they are projected here. To stay within 20, frozenHash, frozenAt and
+# finalSha256 (optional in the API) are NOT projected: list items do not carry them, getConvention does.
+CONVENTION_SUMMARY = (
+    "studentId", "companyId", "offerId", "etab", "studentName", "companyName", "offerTitle", "state",
+    "templateVersion", "completion", "documentHash", "signatures", "shortRef", "currentActorId",
+    "stepSince", "rejectionReason", "approvedAt", "createdAt",
+)
+# Indexes that docs/schema.md does not document yet (proposed, see the report). test_infra_config
+# accepts exactly these on top of the documented ones.
+PROPOSED_GSIS = {"Conventions": ("byEtab",)}
 
 
 TABLES = {
@@ -43,10 +85,15 @@ TABLES = {
         _g("byOffer", "offerId", "studentId"),
     ]),
     "Conventions": _t("conventionId", gsis=[
-        _g("byCompany", "companyId"),
-        _g("pendingByActor", "currentActorId", "stepSince"),
-        _g("stuckByEtab", "etab", "stepSince"),
-        _g("noSupervisor", "noSupervisorEtab", "approvedAt"),
+        _g("byCompany", "companyId", include=CONVENTION_SUMMARY),
+        _g("pendingByActor", "currentActorId", "stepSince", include=CONVENTION_SUMMARY),
+        _g("stuckByEtab", "etab", "stepSince", include=CONVENTION_SUMMARY),
+        _g("noSupervisor", "noSupervisorEtab", "approvedAt", include=CONVENTION_SUMMARY),
+        # PROPOSED: every convention of an institution, whatever its state (the responsable's
+        # "all conventions" list). The contract has no access path for it: pendingByActor holds only
+        # DRAFT and SIGNED_COMPANY, stuckByEtab only the non-approved ones, noSupervisor only the
+        # approved ones without supervisor.
+        _g("byEtab", "etab", "createdAt", include=CONVENTION_SUMMARY),
     ]),
     # sk = "<timestamp>#<type>"
     "ConventionEvents": _t("conventionId", "sk"),
@@ -57,6 +104,8 @@ TABLES = {
     "Reports": _t("studentId", "version", range_type="N", gsis=[
         _g("pendingForCompany", "pendingCompanyId", "submittedAt"),
         _g("pendingForTeacher", "pendingTeacherId", "submittedAt"),
+        _g("byCompany", "companyId", "submittedAt"),  # scope=all, latest version per student
+        _g("byTeacher", "teacherId", "submittedAt"),
     ]),
     # sk = "<createdAt>#<id>"
     "Notifications": _t("userId", "sk"),
@@ -107,6 +156,14 @@ def bucket_name(logical, account):
 
 def function_name(lambda_dir):
     return f"{PREFIX}-{lambda_dir}"
+
+
+# Every scheduled Lambda and rule that deploy.py may have created, even when the code was removed.
+ALL_SCHEDULED = dict(_SCHEDULED)
+
+
+def lambda_memory(lambda_dir):
+    return PDF_LAMBDA_MEMORY if lambda_dir in PDF_LAMBDAS else LAMBDA_MEMORY
 
 
 def lambda_timeout(lambda_dir):

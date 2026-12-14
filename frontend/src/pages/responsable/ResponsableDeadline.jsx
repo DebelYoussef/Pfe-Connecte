@@ -4,6 +4,8 @@ import PageHeader from "../../components/ui/PageHeader";
 import Skeleton from "../../components/ui/Skeleton";
 import ConfirmDialog from "../../components/ui/ConfirmDialog";
 import Toast from "../../components/ui/Toast";
+import Tooltip from "../../components/ui/Tooltip";
+import { mapConventionError } from "../../lib/conventionErrors";
 import {
   getDeadlineSettings,
   putDeadlineSettings,
@@ -26,6 +28,7 @@ export default function ResponsableDeadline() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(null);
+  const [fieldErrors, setFieldErrors] = useState({});
   const [toast, setToast] = useState("");
   const [disableDialog, setDisableDialog] = useState(false);
 
@@ -37,7 +40,10 @@ export default function ResponsableDeadline() {
       setSettings(result);
       setBase(result);
     } catch (loadError) {
-      setError(loadError);
+      setError({
+        ...loadError,
+        message: mapConventionError(loadError).message,
+      });
     } finally {
       setLoading(false);
     }
@@ -75,6 +81,7 @@ export default function ResponsableDeadline() {
   async function save() {
     setSaving(true);
     setError(null);
+    setFieldErrors({});
     try {
       const updated = await putDeadlineSettings({
         deadlineEnabled: settings.deadlineEnabled,
@@ -85,13 +92,20 @@ export default function ResponsableDeadline() {
       setDisableDialog(false);
       setToast("Échéance enregistrée.");
     } catch (saveError) {
-      setError(saveError);
+      const mapped = mapConventionError(saveError);
+      setFieldErrors(
+        mapped.fields && typeof mapped.fields === "object"
+          ? mapped.fields
+          : {},
+      );
+      setError({ ...saveError, message: mapped.message });
     } finally {
       setSaving(false);
     }
   }
 
   function toggleEnabled() {
+    setFieldErrors({});
     if (settings.deadlineEnabled) {
       setDisableDialog(true);
       return;
@@ -108,7 +122,7 @@ export default function ResponsableDeadline() {
       />
       {error && (
         <ErrorBanner
-          title="Impossible d’enregistrer l’échéance"
+          title="Impossible de charger ou d’enregistrer l’échéance"
           message={error.message || "Une erreur est survenue."}
           onRetry={() => void load()}
         />
@@ -131,6 +145,9 @@ export default function ResponsableDeadline() {
             >
               <span />
             </button>
+            {fieldErrors.deadlineEnabled && (
+              <small className="field-error" role="alert">{fieldErrors.deadlineEnabled}</small>
+            )}
           </div>
           <label htmlFor="responsable-deadline">Date limite</label>
           <input
@@ -138,11 +155,16 @@ export default function ResponsableDeadline() {
             type="date"
             value={settings.deadline || ""}
             disabled={!settings.deadlineEnabled}
+            aria-invalid={Boolean(fieldErrors.deadline)}
             title={!settings.deadlineEnabled ? "Activez l’échéance pour définir une date" : "Date limite du PFE"}
-            onChange={(event) =>
-              setSettings((current) => ({ ...current, deadline: event.target.value }))
-            }
+            onChange={(event) => {
+              setFieldErrors({});
+              setSettings((current) => ({ ...current, deadline: event.target.value }));
+            }}
           />
+          {fieldErrors.deadline && (
+            <small className="field-error" role="alert">{fieldErrors.deadline}</small>
+          )}
           {settings.deadlineEnabled && (
             <p className={`responsable-deadline-summary ${remainingClass}`}>
               {remainingText || "Choisissez une date limite"}
@@ -151,21 +173,28 @@ export default function ResponsableDeadline() {
           {!settings.deadlineEnabled && (
             <p className="responsable-deadline-summary">Échéance désactivée</p>
           )}
-          <button
-            type="button"
-            className="hero-button responsable-deadline-save"
-            disabled={!dirty || !valid || saving}
-            title={
+          <Tooltip
+            content={
               !dirty
                 ? "Aucune modification à enregistrer"
                 : !valid
                   ? "Une date est requise lorsque l’échéance est active"
-                  : "Enregistrer l’échéance"
+                  : saving
+                    ? "Enregistrement en cours"
+                    : "Enregistrer l’échéance"
             }
-            onClick={() => void save()}
           >
-            {saving ? "Enregistrement…" : "Enregistrer"}
-          </button>
+            <span className="convention-disabled-action" tabIndex={!dirty || !valid || saving ? 0 : undefined}>
+              <button
+                type="button"
+                className="hero-button responsable-deadline-save"
+                disabled={!dirty || !valid || saving}
+                onClick={() => void save()}
+              >
+                {saving ? "Enregistrement…" : "Enregistrer"}
+              </button>
+            </span>
+          </Tooltip>
           <p className="responsable-deadline-info">
             Les étudiants sans stage confirmé et les conventions bloquées vous sont signalés par notification.
           </p>
