@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from "react";
 import { getUser } from "../../auth";
 import { buildDocument } from "../../lib/conventionDocument";
 import { verifyIntegrity } from "../../mock/conventionStore";
+import { REAL } from "../../services.conventions";
 import Tooltip from "../ui/Tooltip";
 import "./convention.css";
 
@@ -47,13 +48,22 @@ export default function ConventionDocument({
   useEffect(() => {
     if (!hasIntegrityHash) return undefined;
     let active = true;
-    verifyIntegrity(convention)
-      .then((valid) => {
-        if (active) setIntegrity(valid ? "verified" : "modified");
-      })
-      .catch(() => {
-        if (active) setIntegrity("error");
-      });
+    if (REAL.conventions) {
+      const valid = Boolean(
+        convention.frozenHash &&
+          convention.documentHash &&
+          convention.frozenHash === convention.documentHash,
+      );
+      setIntegrity(valid ? "verified" : "modified");
+    } else {
+      verifyIntegrity(convention)
+        .then((valid) => {
+          if (active) setIntegrity(valid ? "verified" : "modified");
+        })
+        .catch(() => {
+          if (active) setIntegrity("error");
+        });
+    }
     return () => {
       active = false;
     };

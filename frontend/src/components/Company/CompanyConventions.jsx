@@ -1,16 +1,18 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import { CalendarDays, FileSignature, MapPin } from "lucide-react";
+import { CalendarDays, FileSignature, Hash } from "lucide-react";
 import ErrorBanner from "../../components/ErrorBanner";
 import EmptyState from "../../components/ui/EmptyState";
 import PageHeader from "../../components/ui/PageHeader";
 import Skeleton from "../../components/ui/Skeleton";
 import StatusBadge from "../../components/ui/StatusBadge";
-import { COMPANY_DATA_CHANGED_EVENT, listConventions } from "../../services.company";
+import { getUser } from "../../auth";
 import {
-  computePartyProgress,
   getCompanyConventionAction,
-} from "../../lib/conventionDocument";
+  getCompanyConventionCounts,
+  getCompanyConventionWaitingFor,
+} from "../../lib/companyConventionSummary";
+import { useCompanyData } from "./CompanyDataContext";
 
 const STATE_LABELS = {
   DRAFT: "Brouillon",
@@ -27,18 +29,8 @@ const TABS = [
   { id: "ALL", label: "Toutes" },
 ];
 
-function waitingFor(convention) {
-  if (convention.state === "APPROVED") return "—";
-  if (convention.currentActorId === convention.companyId) return "Vous";
-  if (convention.currentActorId === convention.studentId) return "l’étudiant";
-  if (String(convention.currentActorId || "").startsWith("RESP#")) {
-    return "le responsable";
-  }
-  if (convention.state === "SIGNED_STUDENT") return "l’entreprise";
-  return "l’étudiant";
-}
-
 function formatDate(value) {
+  if (!value) return "—";
   const date = new Date(value);
   return Number.isNaN(date.getTime())
     ? "—"
@@ -88,71 +80,32 @@ function CompactMeter({ label, count }) {
 }
 
 export default function CompanyConventions() {
-  const [items, setItems] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(null);
-  const [retry, setRetry] = useState(0);
   const [selectedTab, setSelectedTab] = useState(null);
+  const [visibleLimit, setVisibleLimit] = useState(20);
+  const {
+    conventions: items,
+    conventionsLoading: loading,
+    conventionsError: error,
+    refreshConventions,
+  } = useCompanyData();
+  const companyId = getUser()?.userId;
 
   useEffect(() => {
     document.title = "Conventions · PFE Connect";
   }, []);
 
-  useEffect(() => {
-    let active = true;
-    listConventions({ limit: 100 })
-      .then((result) => {
-        if (!active) return;
-        setItems(result.items);
-        setError(null);
-      })
-      .catch((loadError) => {
-        if (active) setError(loadError);
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [retry]);
-
-  const retryLoad = useCallback(() => {
-    setLoading(true);
-    setRetry((value) => value + 1);
-  }, []);
-
-  useEffect(() => {
-    const refresh = () => retryLoad();
-    window.addEventListener(COMPANY_DATA_CHANGED_EVENT, refresh);
-    window.addEventListener("storage", refresh);
-    return () => {
-      window.removeEventListener(COMPANY_DATA_CHANGED_EVENT, refresh);
-      window.removeEventListener("storage", refresh);
-    };
-  }, [retryLoad]);
-
   const actions = useMemo(
     () =>
       items.map((item) => ({
         item,
-        action: getCompanyConventionAction(item, item.companyId),
-        completion: computePartyProgress(item.templateSnapshot, item.values),
+        action: getCompanyConventionAction(item, companyId),
+        completion: item.completion,
       })),
-    [items],
+    [companyId, items],
   );
   const counts = useMemo(
-    () => ({
-      TO_COMPLETE: actions.filter((entry) => entry.action === "TO_COMPLETE")
-        .length,
-      TO_SIGN: actions.filter((entry) => entry.action === "TO_SIGN").length,
-      IN_PROGRESS: actions.filter(
-        (entry) => entry.action === "IN_PROGRESS",
-      ).length,
-      APPROVED: actions.filter((entry) => entry.action === "APPROVED").length,
-      ALL: actions.length,
-    }),
-    [actions],
+    () => getCompanyConventionCounts(items, companyId),
+    [companyId, items],
   );
   const activeTab =
     selectedTab ||
@@ -169,6 +122,7 @@ export default function CompanyConventions() {
       }),
     [actions, activeTab],
   );
+  const pagedVisibleItems = visibleItems.slice(0, visibleLimit);
 
   return (
     <section className="company-conventions-page">
@@ -181,7 +135,7 @@ export default function CompanyConventions() {
         <ErrorBanner
           title="Impossible de charger les conventions"
           message={error.message || "Une erreur est survenue. Réessayez."}
-          onRetry={retryLoad}
+          onRetry={() => refreshConventions().catch(() => {})}
         />
       )}
       {loading ? (
@@ -213,7 +167,10 @@ export default function CompanyConventions() {
                 role="tab"
                 aria-selected={activeTab === tab.id}
                 key={tab.id}
-                onClick={() => setSelectedTab(tab.id)}
+                onClick={() => {
+                  setSelectedTab(tab.id);
+                  setVisibleLimit(20);
+                }}
               >
                 {tab.label} <span>{counts[tab.id]}</span>
               </button>
@@ -221,7 +178,7 @@ export default function CompanyConventions() {
           </div>
           {visibleItems.length ? (
             <div className="company-convention-list">
-              {visibleItems.map(({ item, action, completion }) => (
+              {pagedVisibleItems.map(({ item, action, completion }) => (
                 <article
                   className="company-convention-row"
                   key={item.conventionId}
@@ -247,8 +204,8 @@ export default function CompanyConventions() {
                     <p className="company-convention-offer">{item.offerTitle}</p>
                     <div className="company-convention-meta">
                       <span>
-                        <MapPin aria-hidden="true" size={14} />
-                        {item.etabName || "Établissement non renseigné"}
+                        <Hash aria-hidden="true" size={14} />
+                        {item.shortRef || "Référence en attente"}
                       </span>
                       <span>
                         <CalendarDays aria-hidden="true" size={14} />
@@ -256,7 +213,7 @@ export default function CompanyConventions() {
                       </span>
                       <span>
                         <FileSignature aria-hidden="true" size={14} />
-                        En attente de : {waitingFor(item)}
+                        En attente de : {getCompanyConventionWaitingFor(item, companyId)}
                       </span>
                     </div>
                   </div>
@@ -290,6 +247,15 @@ export default function CompanyConventions() {
               actionLabel="Voir les candidatures"
               actionTo="/company/candidatures"
             />
+          )}
+          {pagedVisibleItems.length < visibleItems.length && (
+            <button
+              type="button"
+              className="secondary-button"
+              onClick={() => setVisibleLimit((limit) => limit + 20)}
+            >
+              Charger plus
+            </button>
           )}
         </>
       )}

@@ -1,6 +1,20 @@
 import { getUser, saveSession } from "./auth";
 import { getToken } from "./auth";
 import {
+  REAL as CONVENTION_REAL,
+  listConventions as listRealConventions,
+  getConvention as getRealConvention,
+  signConvention as signRealConvention,
+  rejectConvention as rejectRealConvention,
+  correctConvention as correctRealConvention,
+  resubmitConvention as resubmitRealConvention,
+  getPdfUrl as getRealPdfUrl,
+  getTemplate as getRealTemplate,
+  putTemplate as putRealTemplate,
+  getDeadline as getRealDeadline,
+  putDeadline as putRealDeadline,
+} from "./services.conventions";
+import {
   getMe as getRealMe,
   updateMe as updateRealMe,
 } from "./services";
@@ -20,9 +34,10 @@ import {
 
 export const REAL = {
   me: true,
-  conventions: false,
-  templates: false,
-  deadline: false,
+  conventions: CONVENTION_REAL.conventions,
+  templates: CONVENTION_REAL.templates,
+  deadline: CONVENTION_REAL.deadline,
+  pdf: CONVENTION_REAL.pdf,
   teachers: false,
   supervision: false,
   notifications: false,
@@ -151,6 +166,10 @@ export async function updateMe(partial) {
 }
 
 export async function listConventions({ withoutSupervisor = false, limit = 100, cursor } = {}) {
+  if (REAL.conventions && !withoutSupervisor) {
+    return listRealConventions({ limit, cursor });
+  }
+  // NEEDS BACKEND: supervision pages still use their shared local mock records.
   let items = await listStoredConventions();
   if (withoutSupervisor) {
     items = items.filter(
@@ -169,6 +188,7 @@ export async function listConventions({ withoutSupervisor = false, limit = 100, 
 }
 
 export async function getConvention(conventionId) {
+  if (REAL.conventions) return getRealConvention(conventionId);
   return wait(toConventionView(await getStoredConvention(conventionId)));
 }
 
@@ -270,26 +290,45 @@ export function getApprovedCount(items = []) {
   return getApprovedConventions(items).length;
 }
 
-// NOT IN API YET: structured templates are stored in the shared local mock store.
+// The local structured-template store remains the fallback when REAL.templates is false.
 export async function getStructuredConventionTemplate() {
+  if (REAL.templates) return getRealTemplate();
   return wait(await getStoredTemplate());
 }
 
 export async function getDefaultStructuredConventionTemplate() {
+  if (REAL.templates) {
+    return mockError(
+      501,
+      "NEEDS_BACKEND",
+      "La restauration du modèle par défaut n’est pas disponible.",
+    );
+  }
   return wait(await restoreStoredDefaultTemplate());
 }
 
 export async function putStructuredConventionTemplate(template) {
+  if (REAL.templates) {
+    const updated = await putRealTemplate(template);
+    window.dispatchEvent(new Event(RESPONSABLE_DATA_CHANGED_EVENT));
+    return updated;
+  }
   const updated = await putStoredTemplate(template);
   window.dispatchEvent(new Event(RESPONSABLE_DATA_CHANGED_EVENT));
   return wait(updated);
 }
 
 export async function getDeadlineSettings() {
+  if (REAL.deadline) return getRealDeadline();
   return wait({ ...deadlineSettings });
 }
 
 export async function putDeadlineSettings({ deadlineEnabled, deadline } = {}) {
+  if (REAL.deadline) {
+    const updated = await putRealDeadline({ deadlineEnabled, deadline });
+    window.dispatchEvent(new Event(RESPONSABLE_DATA_CHANGED_EVENT));
+    return updated;
+  }
   if (typeof deadlineEnabled !== "boolean") {
     return mockError(
       400,
@@ -411,30 +450,51 @@ export async function assignSupervisor(studentId, teacherId) {
 }
 
 export async function signConvention(conventionId) {
+  if (REAL.conventions) {
+    const updated = await signRealConvention(conventionId);
+    window.dispatchEvent(new Event(RESPONSABLE_DATA_CHANGED_EVENT));
+    return updated;
+  }
   const updated = await signStoredConvention(conventionId);
   window.dispatchEvent(new Event(RESPONSABLE_DATA_CHANGED_EVENT));
   return wait(toConventionView(updated));
 }
 
 export async function rejectConvention(conventionId, { reason } = {}) {
+  if (REAL.conventions) {
+    const updated = await rejectRealConvention(conventionId, reason);
+    window.dispatchEvent(new Event(RESPONSABLE_DATA_CHANGED_EVENT));
+    return updated;
+  }
   const updated = await rejectStoredConvention(conventionId, { reason });
   window.dispatchEvent(new Event(RESPONSABLE_DATA_CHANGED_EVENT));
   return wait(toConventionView(updated));
 }
 
 export async function correctConvention(conventionId, input = {}) {
+  if (REAL.conventions) {
+    const updated = await correctRealConvention(conventionId, input);
+    window.dispatchEvent(new Event(RESPONSABLE_DATA_CHANGED_EVENT));
+    return updated;
+  }
   const updated = await correctStoredConvention(conventionId, input);
   window.dispatchEvent(new Event(RESPONSABLE_DATA_CHANGED_EVENT));
   return wait(toConventionView(updated));
 }
 
 export async function resubmitConvention(conventionId) {
+  if (REAL.conventions) {
+    const updated = await resubmitRealConvention(conventionId);
+    window.dispatchEvent(new Event(RESPONSABLE_DATA_CHANGED_EVENT));
+    return updated;
+  }
   const updated = await resubmitStoredConvention(conventionId);
   window.dispatchEvent(new Event(RESPONSABLE_DATA_CHANGED_EVENT));
   return wait(toConventionView(updated));
 }
 
 export async function getConventionPdfUrl(conventionId) {
+  if (REAL.pdf) return getRealPdfUrl(conventionId);
   const convention = await getConvention(conventionId);
   const documentHash = convention.frozenHash || convention.documentHash;
   const lines = [

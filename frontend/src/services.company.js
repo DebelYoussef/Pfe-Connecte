@@ -1,6 +1,16 @@
 import { getToken, getUser, saveSession } from "./auth";
 import { api } from "./api";
 import {
+  REAL as CONVENTION_REAL,
+  listConventions as listRealConventions,
+  getConvention as getRealConvention,
+  saveFields as saveRealConventionFields,
+  signConvention as signRealConvention,
+  rejectConvention as rejectRealConvention,
+  requestModification as requestRealModification,
+  getPdfUrl as getRealPdfUrl,
+} from "./services.conventions";
+import {
   getCompanyConventionActionCount,
   getConvention as getMockConvention,
   getConventions as listMockConventions,
@@ -23,11 +33,11 @@ export const REAL = {
   me: true,
   offers: true,
   applications: true,
-  conventions: false,
+  conventions: CONVENTION_REAL.conventions,
   journals: false,
   reports: false,
   notifications: false,
-  pdf: false, // NEEDS BACKEND (official PDF with signatures and QR)
+  pdf: CONVENTION_REAL.pdf,
 };
 
 export const COMPANY_DATA_CHANGED_EVENT = "pfe:company-data-changed";
@@ -1324,16 +1334,12 @@ export async function listCompanyApplications(options = {}) {
 
 export async function listMyConventions({ state, limit = 100, cursor = null } = {}) {
   if (REAL.conventions) {
-    const companyId = currentCompanyId();
-    const query = new URLSearchParams();
-    if (state) query.set("state", state);
-    if (limit) query.set("limit", String(limit));
-    if (cursor) query.set("cursor", cursor);
-    const result = await api(`/v1/conventions${query.size ? `?${query}` : ""}`);
+    currentCompanyId();
+    const result = await listRealConventions({ limit, cursor });
     return {
-      items: (result.items || []).filter(
-        (convention) => convention.companyId === companyId,
-      ),
+      items: state
+        ? result.items.filter((convention) => convention.state === state)
+        : result.items,
       nextCursor: result.nextCursor ?? null,
     };
   }
@@ -1350,26 +1356,31 @@ export async function listConventions(options = {}) {
 
 export async function getConvention(conventionId) {
   if (REAL.conventions) {
-    const companyId = currentCompanyId();
-    const convention = await api(
-      `/v1/conventions/${encodeURIComponent(conventionId)}`,
-    );
-    if (convention.companyId !== companyId)
-      throw fail(403, "FORBIDDEN", "Vous ne pouvez pas consulter cette convention.");
-    return convention;
+    currentCompanyId();
+    return getRealConvention(conventionId);
   }
   return wait(toConventionView(await getMockConvention(conventionId)));
 }
 
-// NOT IN API YET: convention field updates are stored in the shared browser mock.
 export async function saveCompanyConventionFields(conventionId, values) {
+  if (REAL.conventions) {
+    currentCompanyId();
+    const updated = await saveRealConventionFields(conventionId, values);
+    notifyCompanyDataChanged();
+    return updated;
+  }
   const updated = await saveFields(conventionId, values);
   notifyCompanyDataChanged();
   return wait(toConventionView(updated));
 }
 
-// NOT IN API YET: convention modification requests are stored in the shared browser mock.
 export async function requestCompanyConventionModification(conventionId) {
+  if (REAL.conventions) {
+    currentCompanyId();
+    const updated = await requestRealModification(conventionId);
+    notifyCompanyDataChanged();
+    return updated;
+  }
   const updated = await requestModification(conventionId);
   notifyCompanyDataChanged();
   return wait(toConventionView(updated));
@@ -1377,10 +1388,8 @@ export async function requestCompanyConventionModification(conventionId) {
 
 export async function signConvention(conventionId) {
   if (REAL.conventions) {
-    const updated = await api(
-      `/v1/conventions/${encodeURIComponent(conventionId)}/sign`,
-      { method: "POST" },
-    );
+    currentCompanyId();
+    const updated = await signRealConvention(conventionId);
     notifyCompanyDataChanged();
     return updated;
   }
@@ -1399,10 +1408,8 @@ export async function rejectConvention(conventionId, { reason } = {}) {
       { fields: ["reason"] },
     );
   if (REAL.conventions) {
-    const updated = await api(
-      `/v1/conventions/${encodeURIComponent(conventionId)}/reject`,
-      { method: "POST", body: { reason: normalizedReason } },
-    );
+    currentCompanyId();
+    const updated = await rejectRealConvention(conventionId, normalizedReason);
     notifyCompanyDataChanged();
     return updated;
   }
@@ -1460,9 +1467,7 @@ function createPdfDataUrl(lines) {
 export async function getConventionPdfUrl(conventionId) {
   if (REAL.conventions) {
     currentCompanyId();
-    return api(
-      `/v1/conventions/${encodeURIComponent(conventionId)}/pdf-url`,
-    );
+    return getRealPdfUrl(conventionId);
   }
   const convention = await getConvention(conventionId);
   const url = createPdfDataUrl([

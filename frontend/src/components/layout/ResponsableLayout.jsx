@@ -10,8 +10,12 @@ import {
 import { useEffect, useState } from "react";
 import AppShell from "./AppShell";
 import {
+  fetchAllResponsibleConventions,
+  getResponsibleConventionCounts,
+} from "../../lib/responsableConventionSummary";
+import { mapConventionError } from "../../lib/conventionErrors";
+import {
   RESPONSABLE_DATA_CHANGED_EVENT,
-  getConventionsToSignCount,
   getWithoutSupervisorCount,
   listConventions,
   listNotifications,
@@ -30,32 +34,39 @@ const notificationService = {
 };
 
 export default function ResponsableLayout() {
-  const [, refresh] = useState(0);
   const [counts, setCounts] = useState({
-    toSign: getConventionsToSignCount(),
+    toSign: 0,
     withoutSupervisor: getWithoutSupervisorCount(),
   });
+  const [error, setError] = useState(null);
 
   useEffect(() => {
     let active = true;
     const reload = async () => {
+      setError(null);
       try {
         const [all, withoutSupervisor] = await Promise.all([
-          listConventions({ limit: 100 }),
-          listConventions({ withoutSupervisor: true, limit: 100 }),
+          fetchAllResponsibleConventions(listConventions),
+          // NEEDS BACKEND: this supervision-dependent list intentionally stays on the mock path.
+          fetchAllResponsibleConventions(listConventions, { withoutSupervisor: true }),
         ]);
         if (!active) return;
+        const conventionCounts = getResponsibleConventionCounts(all);
         setCounts({
-          toSign: getConventionsToSignCount(all.items),
-          withoutSupervisor: getWithoutSupervisorCount(withoutSupervisor.items),
+          toSign: conventionCounts.toSign,
+          withoutSupervisor: getWithoutSupervisorCount(withoutSupervisor),
         });
-      } catch {
-        // Les compteurs restent disponibles à partir du store local.
+      } catch (loadError) {
+        if (active) {
+          setError({
+            ...loadError,
+            message: mapConventionError(loadError).message,
+          });
+        }
       }
     };
     void reload();
     const onChange = () => {
-      refresh((value) => value + 1);
       void reload();
     };
     window.addEventListener(RESPONSABLE_DATA_CHANGED_EVENT, onChange);
@@ -94,6 +105,13 @@ export default function ResponsableLayout() {
       profilePath="/responsable/profil"
       notificationRouteMap={notificationRouteMap}
       notificationService={notificationService}
+      errorBanner={error ? {
+        title: "Impossible de mettre à jour les compteurs des conventions",
+        message: error.message || "Une erreur est survenue.",
+        onRetry: () => {
+          window.dispatchEvent(new Event(RESPONSABLE_DATA_CHANGED_EVENT));
+        },
+      } : null}
     />
   );
 }
