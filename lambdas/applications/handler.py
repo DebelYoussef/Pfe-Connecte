@@ -8,7 +8,7 @@ from boto3.dynamodb.conditions import Key
 from boto3.dynamodb.types import TypeSerializer
 from botocore.exceptions import ClientError
 
-from common import convention_doc
+from common import application_notify, convention_doc
 from common.convention_store import current_template
 from common.cv import CV_EXPIRES_IN, presigned_cv_url
 from common.db import batch_get, client, new_id, now_iso, now_iso_ms, table, table_name
@@ -257,6 +257,7 @@ def apply_to_offer(req):
         raise
 
     req.log.info("application_created", studentId=req.user_id, offerId=offer_id)
+    application_notify.send(req, offer_id, req.user_id, offer["companyId"], "APPLICATION_RECEIVED")
     return 201, public_application(item)
 
 
@@ -654,6 +655,9 @@ def update_application_status(req):
 
     req.log.info("application_status", studentId=student_id, offerId=offer_id,
                  action=action, status=target)
+    # the other party hears about it: company actions notify the student, student actions the company
+    recipient = student_id if req.role == "ENT" else app.get("companyId")
+    application_notify.send(req, offer_id, student_id, recipient, "APPLICATION_STATUS_CHANGED")
     return public_application(updated)
 
 
