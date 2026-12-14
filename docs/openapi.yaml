@@ -2,10 +2,56 @@ openapi: 3.0.3
 info:
   title: PFE Connect API
   version: 1.0.0
-  description: >-
+  description: |-
     REST API of PFE Connect (university internship and final-year project management).
     Serverless on AWS (API Gateway + Lambda + DynamoDB + S3), region us-east-1.
     Contract frozen with schema.md (contract-v1). Roles are enforced server-side in the Lambdas.
+
+    ## Authentication (Amazon Cognito)
+
+    Identity is held by an Amazon Cognito user pool (e-mail, password, verified e-mail, `sub`). The ROLE,
+    the institution (`etab`) and the profile stay in the `Users` table, keyed by `userId` = the Cognito
+    `sub`. Role and `etab` are NEVER token claims: the Lambdas resolve them from `Users` by `sub` (the
+    lookup may be cached for about 60 seconds per container).
+
+    - Bearer token: the Cognito **ID token** (60 minutes), sent as `Authorization: Bearer <token>`. The
+      field is still named `token` in `AuthResponse`.
+    - API Gateway validates it with a JWT authorizer (issuer = the user pool, audience = the app client)
+      on every route except the public ones (`security: []`): health, login, signup, confirm,
+      resend-code, auth config, verify and the three reference lists.
+    - An authorizer rejection (missing, malformed, expired or wrongly signed token) is produced by API
+      Gateway: status 401 and the body `{ "message": "Unauthorized" }`, NOT the standard error format.
+      Clients must rely on the status code. The 401 errors produced by our own Lambdas keep the format
+      `{ error: { code, message, details, requestId } }`. Stage throttling of the public auth routes is also
+      produced by API Gateway (429 with the body `{ "message": "Too Many Requests" }`): rely on the status.
+    - A valid token whose `sub` has no `Users` item gets 403 `PROFILE_REQUIRED` on every route except
+      `GET /v1/me` (also 403 `PROFILE_REQUIRED`, with `details` { email, firstName, lastName } taken from
+      the token claims, to prefill the form) and `POST /v1/auth/complete-profile`.
+
+    Password sign-up: `POST /v1/auth/signup` (202, code sent by e-mail) then `POST /v1/auth/confirm`
+    (200), then `POST /v1/auth/login` with the password kept in memory (200, `token`). Use
+    `POST /v1/auth/resend-code` if the code is lost. RESP and ADM accounts are created by an
+    administrator, who gives the password.
+
+    Sign in with Google (browser against the Cognito hosted UI, authorization code with PKCE; there is
+    NO backend endpoint for the code exchange):
+    1. `GET /v1/auth/config` gives `clientId`, `hostedUiDomain`, `googleEnabled` and `callbackPath`
+       (`/auth/callback`). Show the Google button only when `googleEnabled` is true.
+    2. The browser creates a PKCE `code_verifier`, its S256 `code_challenge` and a `state`, keeps the
+       verifier and the state, and redirects to
+       `https://{hostedUiDomain}/oauth2/authorize` with `response_type=code`, `client_id`,
+       `redirect_uri={PUBLIC_APP_URL}/auth/callback`, `scope=openid email profile`,
+       `identity_provider=Google`, `code_challenge`, `code_challenge_method=S256` and `state`.
+    3. Google, then Cognito, redirect to `{PUBLIC_APP_URL}/auth/callback?code=...&state=...`. The page
+       checks `state`, then calls `POST https://{hostedUiDomain}/oauth2/token` (form-encoded:
+       `grant_type=authorization_code`, `client_id`, `code`, `redirect_uri`, `code_verifier`) and keeps
+       the returned `id_token` as the bearer token.
+    4. The frontend calls `GET /v1/me`. 200: signed in. 403 `PROFILE_REQUIRED`: show the complete-profile
+       page prefilled from `details`, then `POST /v1/auth/complete-profile` (201) and `GET /v1/me`.
+    5. Sign-out: `https://{hostedUiDomain}/logout?client_id={clientId}&logout_uri={PUBLIC_APP_URL}/login`.
+
+    An e-mail used by a password account cannot be reused by a Google sign-in (409 `EMAIL_TAKEN` at
+    `complete-profile`: sign in with the password). There is no change-password or reset-password feature.
 servers:
   - url: https://{apiId}.execute-api.us-east-1.amazonaws.com
     description: API Gateway (paths already include the /v1 prefix)
@@ -49,8 +95,25 @@ paths:
     post:
       tags: [Auth]
       operationId: signup
-      summary: Create an account (ETU, ENT or ENS only)
-      description: RESP and ADM accounts are created by an administrator or by the seed script.
+      summary: Start an account creation (ETU, ENT or ENS only); an e-mail code confirms it
+      description: |-
+        RESP and ADM accounts are created by an administrator or by the seed script.
+
+        The account is NOT usable after this call. The server validates the whole payload, stores a
+        `PENDING_SIGNUP` record (profile data WITHOUT the password, 24 hours, schema.md 4.12) and calls
+        Cognito SignUp: Cognito sends a 6-digit code to the e-mail address (default Cognito sender, about
+        50 e-mails per day for the whole deployment). The response carries NO token. The client then calls
+        `POST /v1/auth/confirm`; the Users item is created there.
+
+        Existing e-mail address:
+        - an address that already has a confirmed account (a `Reference` `EMAIL` item exists) returns
+          409 `EMAIL_TAKEN`;
+        - an address whose Cognito account exists but is NOT confirmed (or is confirmed but never got a
+          profile) is REPLACED: that Cognito user is deleted and the signup restarts with the new data and
+          the new password. The answer is still 202.
+
+        Errors from Cognito: throttling or e-mail quota reached is 429 `TOO_MANY_REQUESTS`; any other
+        failure is 502 `UPSTREAM_ERROR`. Public route, throttled at the stage (schema.md section 14).
       x-lambda: auth
       x-roles: public
       security: []
@@ -60,25 +123,130 @@ paths:
           application/json:
             schema: {$ref: '#/components/schemas/SignupRequest'}
       responses:
-        '201':
-          description: Account created
+        '202':
+          description: Confirmation code sent, account pending
           content:
             application/json:
-              schema: {$ref: '#/components/schemas/AuthResponse'}
+              schema: {$ref: '#/components/schemas/SignupPending'}
         '400': {$ref: '#/components/responses/BadRequest'}
         '409':
-          description: Email already used (code EMAIL_TAKEN)
+          description: Email already used by a confirmed account (code EMAIL_TAKEN)
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Error'}
               example:
                 error: {code: EMAIL_TAKEN, message: Email already registered, details: {}, requestId: 6f1c2e0a-0000-4000-8000-000000000000}
+        '429':
+          description: Cognito throttling or e-mail quota reached (code TOO_MANY_REQUESTS)
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+              example:
+                error: {code: TOO_MANY_REQUESTS, message: Too many requests; try again later, details: {}, requestId: 6f1c2e0a-0000-4000-8000-000000000000}
+        '502': {$ref: '#/components/responses/UpstreamError'}
+
+  /v1/auth/confirm:
+    post:
+      tags: [Auth]
+      operationId: confirmSignup
+      summary: Confirm the e-mail address with the 6-digit code and create the profile
+      description: |-
+        Confirms the Cognito user, then creates the `Users` item (`userId` = Cognito `sub`, `status` and
+        fields as before, `authProvider` = `PASSWORD`) and the `Reference` `EMAIL` item in ONE transaction,
+        and deletes the `PENDING_SIGNUP` record. The response carries NO token: the frontend then calls
+        `POST /v1/auth/login` with the password it kept in memory.
+
+        A pending record whose `ttl` is in the past counts as absent (DynamoDB TTL deletes late).
+        The operation can be retried after a failure between the Cognito confirmation and the
+        transaction: if Cognito reports the user as already confirmed and the pending record still
+        exists, the server skips the Cognito call and runs the transaction. If the transaction fails
+        because the e-mail now has an `EMAIL` item (for example a Google profile was completed in the
+        meantime), the confirmed Cognito user and the pending record are deleted and the answer is 409
+        `EMAIL_TAKEN`.
+      x-lambda: auth
+      x-roles: public
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ConfirmRequest'}
+      responses:
+        '200':
+          description: E-mail confirmed, profile created
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ConfirmResponse'}
+        '400':
+          description: Malformed body (VALIDATION_ERROR), wrong code (INVALID_CODE) or expired code (CODE_EXPIRED)
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+              example:
+                error: {code: INVALID_CODE, message: Invalid confirmation code, details: {}, requestId: 6f1c2e0a-0000-4000-8000-000000000000}
+        '409':
+          description: >-
+            No pending signup for this e-mail, expired or already used: restart the signup (code
+            SIGNUP_EXPIRED); or the e-mail was taken meanwhile (code EMAIL_TAKEN)
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+              example:
+                error: {code: SIGNUP_EXPIRED, message: Signup expired; start again, details: {}, requestId: 6f1c2e0a-0000-4000-8000-000000000000}
+        '429':
+          description: Too many attempts or Cognito throttling (code TOO_MANY_REQUESTS)
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '502': {$ref: '#/components/responses/UpstreamError'}
+
+  /v1/auth/resend-code:
+    post:
+      tags: [Auth]
+      operationId: resendConfirmationCode
+      summary: Send the confirmation code again
+      description: |-
+        Always answers 202 with the same body, whether or not the e-mail has a pending signup (no
+        e-mail enumeration). A code is sent only when a non-expired `PENDING_SIGNUP` exists and its Cognito
+        user is unconfirmed. 429 `TOO_MANY_REQUESTS` when called too often (stage throttling and Cognito
+        limits; this one status is not hidden). Counts against the default Cognito e-mail quota.
+      x-lambda: auth
+      x-roles: public
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ResendCodeRequest'}
+      responses:
+        '202':
+          description: Accepted (a code is sent only if a signup is pending)
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ResendCodeResponse'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '429':
+          description: Called too often (code TOO_MANY_REQUESTS)
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
 
   /v1/auth/login:
     post:
       tags: [Auth]
       operationId: login
-      summary: Log in and obtain a JWT (HS256, 60 minutes)
+      summary: Log in with e-mail and password and obtain the Cognito ID token (60 minutes)
+      description: |-
+        The server authenticates through Cognito (`USER_PASSWORD_AUTH`) and returns the Cognito ID token
+        in `token`. Use it as the bearer token. No refresh token is returned.
+
+        Errors:
+        - 401 `UNAUTHORIZED`, message "Invalid credentials": unknown e-mail OR wrong password (same
+          answer, no enumeration). This 401 is on a public route: it is not an expired session.
+        - 403 `EMAIL_NOT_CONFIRMED` (`details.email`): the password is right but the e-mail is not confirmed.
+        - 403 `PROFILE_REQUIRED`: the account has no `Users` item (signup never completed: restart it).
+        - 429 `TOO_MANY_ATTEMPTS`: Cognito locked the account temporarily after repeated failures.
+        - 502 `UPSTREAM_ERROR`: any other Cognito failure.
       x-lambda: auth
       x-roles: public
       security: []
@@ -94,13 +262,106 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/AuthResponse'}
         '400': {$ref: '#/components/responses/BadRequest'}
+        '401':
+          description: Invalid credentials (code UNAUTHORIZED)
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+              example:
+                error: {code: UNAUTHORIZED, message: Invalid credentials, details: {}, requestId: 6f1c2e0a-0000-4000-8000-000000000000}
+        '403':
+          description: E-mail not confirmed (EMAIL_NOT_CONFIRMED, details.email) or no profile (PROFILE_REQUIRED)
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+              example:
+                error: {code: EMAIL_NOT_CONFIRMED, message: E-mail address not confirmed, details: {email: jane@example.com}, requestId: 6f1c2e0a-0000-4000-8000-000000000000}
+        '429':
+          description: Account temporarily locked after repeated failures (code TOO_MANY_ATTEMPTS)
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+              example:
+                error: {code: TOO_MANY_ATTEMPTS, message: Too many attempts; try again later, details: {}, requestId: 6f1c2e0a-0000-4000-8000-000000000000}
+        '502': {$ref: '#/components/responses/UpstreamError'}
+
+  /v1/auth/config:
+    get:
+      tags: [Auth]
+      operationId: getAuthConfig
+      summary: Public authentication settings for the frontend
+      description: >-
+        Lets the frontend run with no configuration other than the API URL. Never returns a secret or the
+        user pool id.
+      x-lambda: auth
+      x-roles: public
+      security: []
+      responses:
+        '200':
+          description: Authentication settings
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AuthConfig'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+
+  /v1/auth/complete-profile:
+    post:
+      tags: [Auth]
+      operationId: completeProfile
+      summary: Create the profile of a Cognito account that has none (first Google sign-in)
+      description: |-
+        Authenticated with a valid Cognito ID token whose `sub` has no `Users` item yet (the only route,
+        with GET /v1/me, that accepts such a token). The body is the role-specific signup body WITHOUT
+        `email` and `password` (sending either is a 400 `VALIDATION_ERROR`). The e-mail comes from the
+        token and its `email_verified` claim must be true (else 403 `EMAIL_NOT_VERIFIED`).
+
+        Only `ETU`, `ENT` and `ENS` are allowed: a body with role `RESP` or `ADM` is refused with 403
+        `ROLE_NOT_ALLOWED`, before any other validation. Creates the `Users` item (`userId` = `sub`,
+        `authProvider` = `GOOGLE`) and the `Reference` `EMAIL` item in ONE transaction.
+
+        Errors: 409 `PROFILE_EXISTS` (the `sub` already has a profile), 409 `EMAIL_TAKEN` (another
+        account already uses this e-mail: the message tells the user to sign in with their password),
+        400 `VALIDATION_ERROR` with `details.fields`.
+      x-lambda: auth
+      x-roles: no-profile
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CompleteProfileRequest'}
+      responses:
+        '201':
+          description: Profile created
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CompleteProfileResponse'}
+        '400': {$ref: '#/components/responses/BadRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
+        '403':
+          description: Role not allowed (ROLE_NOT_ALLOWED) or e-mail not verified in the token (EMAIL_NOT_VERIFIED)
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+              example:
+                error: {code: ROLE_NOT_ALLOWED, message: This role cannot be self-assigned, details: {}, requestId: 6f1c2e0a-0000-4000-8000-000000000000}
+        '409':
+          description: Profile already exists (PROFILE_EXISTS) or e-mail used by another account (EMAIL_TAKEN)
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+              example:
+                error: {code: EMAIL_TAKEN, message: 'This e-mail already has an account: sign in with your password', details: {}, requestId: 6f1c2e0a-0000-4000-8000-000000000000}
 
   /v1/me:
     get:
       tags: [Auth]
       operationId: getMe
       summary: Get the caller's profile
+      description: |-
+        Also the post-login probe of the Google flow: 200 means signed in; 403 `PROFILE_REQUIRED` means the
+        token is valid but the `sub` has no `Users` item (show the complete-profile page). In that case
+        `details` = { email, firstName, lastName } taken from the token claims (empty strings when a claim
+        is absent).
       x-lambda: auth
       x-roles: []
       responses:
@@ -110,6 +371,13 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/User'}
         '401': {$ref: '#/components/responses/Unauthorized'}
+        '403':
+          description: Valid token but no profile yet (code PROFILE_REQUIRED, details { email, firstName, lastName })
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+              example:
+                error: {code: PROFILE_REQUIRED, message: Complete your profile, details: {email: jane@example.com, firstName: Jane, lastName: Doe}, requestId: 6f1c2e0a-0000-4000-8000-000000000000}
     put:
       tags: [Auth]
       operationId: updateMe
@@ -1216,7 +1484,7 @@ paths:
 
   /v1/students/{id}/journals:
     parameters:
-      - {name: id, in: path, required: true, description: Student id (userId), schema: {type: string, format: uuid}}
+      - {name: id, in: path, required: true, description: Student id (userId = Cognito sub), schema: {type: string, format: uuid}}
     get:
       tags: [Journals]
       operationId: listStudentJournals
@@ -1593,8 +1861,12 @@ paths:
         gives it to the person. There is no change-password, reset, forced change, suspension,
         deletion or audit feature.
 
-        Persistence: the same two-item transaction as signup (Users + Reference `EMAIL`, both
-        `attribute_not_exists`). An e-mail already used returns 409 `EMAIL_TAKEN`.
+        Persistence, in this order: (1) Cognito AdminCreateUser (e-mail already verified, no confirmation
+        e-mail) and AdminSetUserPassword with a PERMANENT password; (2) the two-item transaction `Users`
+        (`userId` = the Cognito `sub`, `authProvider` = `PASSWORD`) + `Reference` `EMAIL`, both
+        `attribute_not_exists`. Compensation: if step 2 fails, the Cognito user created in step 1 is
+        deleted. An e-mail already used (Cognito username exists, or `EMAIL` item exists) returns 409
+        `EMAIL_TAKEN`; any other Cognito failure returns 502 `UPSTREAM_ERROR`.
 
         Field rules: `etab` is required for ETU, ENS and RESP and must be omitted for ENT and ADM
         (administrators have no etab). `department` and `specialty` take the SHORT codes returned
@@ -1613,7 +1885,7 @@ paths:
             schema: {$ref: '#/components/schemas/AdminUserCreate'}
       responses:
         '201':
-          description: User created
+          description: User created (userId is the Cognito sub)
           content:
             application/json:
               schema: {$ref: '#/components/schemas/User'}
@@ -1627,6 +1899,7 @@ paths:
               schema: {$ref: '#/components/schemas/Error'}
               example:
                 error: {code: EMAIL_TAKEN, message: Email already registered, details: {}, requestId: 6f1c2e0a-0000-4000-8000-000000000000}
+        '502': {$ref: '#/components/responses/UpstreamError'}
 
   /v1/admin/users/{id}:
     parameters:
@@ -1636,8 +1909,9 @@ paths:
       operationId: adminUpdateUser
       summary: Modify an account
       description: |-
-        Only these fields are accepted: `role`, `etab`, `firstName`, `lastName`, `department`,
-        `specialty`, `gouvernorat`, `companyName`. Any other field is a 400. `department` and
+        `{id}` is the user's `userId` (the Cognito `sub`). Only these fields are accepted: `role`, `etab`,
+        `firstName`, `lastName`, `department`, `specialty`, `gouvernorat`, `companyName`. Any other field
+        (including `email` and `password`) is a 400. The e-mail never changes; nothing is written to Cognito. `department` and
         `specialty` take the SHORT codes returned by the reference lists.
 
         Safety rules:
@@ -1993,6 +2267,11 @@ components:
       type: http
       scheme: bearer
       bearerFormat: JWT
+      description: >-
+        Amazon Cognito ID token (60 minutes), validated by the API Gateway JWT authorizer (issuer = the user
+        pool, audience = the app client). Role and etab are not claims: they are read from `Users` by `sub`.
+        An authorizer rejection is a 401 with the body `{ "message": "Unauthorized" }` (not the standard
+        error format). Routes with `security: []` are public.
 
   parameters:
     Limit:
@@ -2022,6 +2301,7 @@ components:
       name: studentId
       in: path
       required: true
+      description: Student id (userId = Cognito sub)
       schema: {type: string, format: uuid}
     VersionPath:
       name: version
@@ -2038,12 +2318,21 @@ components:
           example:
             error: {code: VALIDATION_ERROR, message: Invalid input, details: {fields: [title]}, requestId: 6f1c2e0a-0000-4000-8000-000000000000}
     Unauthorized:
-      description: Missing, invalid or expired token (401)
+      description: >-
+        Missing, invalid or expired token (401). Produced by the API Gateway JWT authorizer with the body
+        `{ "message": "Unauthorized" }` (GatewayUnauthorized), or by a Lambda with the standard error
+        format. Clients must rely on the status code only.
       content:
         application/json:
-          schema: {$ref: '#/components/schemas/Error'}
+          schema:
+            oneOf:
+              - $ref: '#/components/schemas/GatewayUnauthorized'
+              - $ref: '#/components/schemas/Error'
     Forbidden:
-      description: Insufficient role or scope, or wrong signature step (403)
+      description: >-
+        Insufficient role or scope, or wrong signature step (403). On every authenticated route except
+        GET /v1/me and POST /v1/auth/complete-profile, a valid token whose `sub` has no `Users` item gets
+        code PROFILE_REQUIRED.
       content:
         application/json:
           schema: {$ref: '#/components/schemas/Error'}
@@ -2062,6 +2351,13 @@ components:
       content:
         application/json:
           schema: {$ref: '#/components/schemas/Error'}
+    UpstreamError:
+      description: Cognito failed in a way that is not mapped to another status (502, code UPSTREAM_ERROR)
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+          example:
+            error: {code: UPSTREAM_ERROR, message: Identity provider unavailable, details: {}, requestId: 6f1c2e0a-0000-4000-8000-000000000000}
 
   schemas:
     # ------------------------------------------------------------ errors
@@ -2181,7 +2477,7 @@ components:
       type: object
       required: [userId, email, role, createdAt]
       properties:
-        userId: {type: string, format: uuid}
+        userId: {type: string, format: uuid, description: 'Amazon Cognito `sub` of the account (also the id used by studentId, companyId, teacherId and every foreign key)'}
         email: {type: string, format: email}
         role: {$ref: '#/components/schemas/Role'}
         etab: {type: string, description: Institution id (absent for companies)}
@@ -2216,9 +2512,11 @@ components:
         password: {type: string, format: password}
     AuthResponse:
       type: object
-      required: [token, user]
+      required: [token, expiresIn, user]
+      description: Returned by POST /v1/auth/login only (signup no longer returns a token).
       properties:
-        token: {type: string, description: 'JWT HS256, 60 minutes'}
+        token: {type: string, description: 'Amazon Cognito ID token (JWT signed by Cognito), the bearer token. Name kept for compatibility'}
+        expiresIn: {type: integer, minimum: 1, example: 3600, description: 'Token lifetime in seconds, as returned by Cognito'}
         user: {$ref: '#/components/schemas/User'}
     SignupRequest:
       oneOf:
@@ -2269,6 +2567,126 @@ components:
         lastName: {type: string}
         etab: {type: string}
         expertise: {type: array, items: {type: string}}
+    GatewayUnauthorized:
+      type: object
+      required: [message]
+      description: Body written by the API Gateway JWT authorizer on a 401. Not the standard error format.
+      properties:
+        message: {type: string, enum: [Unauthorized]}
+    SignupPending:
+      type: object
+      required: [status, email, codeDelivery]
+      properties:
+        status: {type: string, enum: [CONFIRMATION_REQUIRED]}
+        email: {type: string, format: email, description: Lowercased e-mail the code was sent to}
+        codeDelivery:
+          type: object
+          required: [medium, destination]
+          properties:
+            medium: {type: string, enum: [EMAIL]}
+            destination: {type: string, example: 'j***@gmail.com', description: Masked e-mail address}
+    ConfirmRequest:
+      type: object
+      additionalProperties: false
+      required: [email, code]
+      properties:
+        email: {type: string, format: email}
+        code: {type: string, pattern: '^[0-9]{6}$', example: '123456'}
+    ConfirmResponse:
+      type: object
+      required: [status]
+      properties:
+        status: {type: string, enum: [CONFIRMED]}
+    ResendCodeRequest:
+      type: object
+      additionalProperties: false
+      required: [email]
+      properties:
+        email: {type: string, format: email}
+    ResendCodeResponse:
+      type: object
+      required: [status]
+      description: Same body whether or not a signup is pending.
+      properties:
+        status: {type: string, enum: [SENT_IF_PENDING]}
+    AuthConfig:
+      type: object
+      required: [region, clientId, hostedUiDomain, googleEnabled, callbackPath]
+      description: Public settings. Never contains a secret or the user pool id.
+      properties:
+        region: {type: string, example: us-east-1}
+        clientId: {type: string, description: 'Cognito app client id (public client without secret)'}
+        hostedUiDomain:
+          type: string
+          nullable: true
+          example: pfe-connect-123456789012.auth.us-east-1.amazoncognito.com
+          description: Full host name of the Cognito hosted UI, without scheme. Null when there is none.
+        googleEnabled: {type: boolean, description: True when Google sign-in is configured}
+        callbackPath: {type: string, enum: [/auth/callback], description: 'Redirect path of the frontend, appended to PUBLIC_APP_URL'}
+    CompleteProfileRequest:
+      description: >-
+        Role-specific body without `email` and `password` (the e-mail comes from the token). RESP and ADM
+        are accepted by the schema only to be refused with 403 ROLE_NOT_ALLOWED.
+      oneOf:
+        - $ref: '#/components/schemas/CompleteProfileStudent'
+        - $ref: '#/components/schemas/CompleteProfileCompany'
+        - $ref: '#/components/schemas/CompleteProfileTeacher'
+        - $ref: '#/components/schemas/CompleteProfileForbiddenRole'
+      discriminator:
+        propertyName: role
+        mapping:
+          ETU: '#/components/schemas/CompleteProfileStudent'
+          ENT: '#/components/schemas/CompleteProfileCompany'
+          ENS: '#/components/schemas/CompleteProfileTeacher'
+          RESP: '#/components/schemas/CompleteProfileForbiddenRole'
+          ADM: '#/components/schemas/CompleteProfileForbiddenRole'
+    CompleteProfileStudent:
+      type: object
+      additionalProperties: false
+      description: SignupStudent without email and password
+      required: [role, firstName, lastName, etab, department, specialty, gouvernorat]
+      properties:
+        role: {type: string, enum: [ETU]}
+        firstName: {type: string}
+        lastName: {type: string}
+        etab: {type: string, description: 'Institution id: the id of an item of GET /v1/reference/institutions'}
+        department: {type: string, description: 'SHORT department code (see GET /v1/reference/departments)'}
+        specialty: {type: string, description: 'SHORT specialty code (see GET /v1/reference/specialties)'}
+        skills: {type: array, items: {type: string}}
+        gouvernorat: {type: string}
+    CompleteProfileCompany:
+      type: object
+      additionalProperties: false
+      description: SignupCompany without email and password
+      required: [role, firstName, lastName, companyName]
+      properties:
+        role: {type: string, enum: [ENT]}
+        firstName: {type: string}
+        lastName: {type: string}
+        companyName: {type: string}
+    CompleteProfileTeacher:
+      type: object
+      additionalProperties: false
+      description: SignupTeacher without email and password
+      required: [role, firstName, lastName, etab]
+      properties:
+        role: {type: string, enum: [ENS]}
+        firstName: {type: string}
+        lastName: {type: string}
+        etab: {type: string}
+        expertise: {type: array, items: {type: string}}
+    CompleteProfileForbiddenRole:
+      type: object
+      additionalProperties: true
+      description: A body naming a role that cannot be self-assigned. Always answered 403 ROLE_NOT_ALLOWED.
+      required: [role]
+      properties:
+        role: {type: string, enum: [RESP, ADM]}
+    CompleteProfileResponse:
+      type: object
+      required: [user]
+      properties:
+        user: {$ref: '#/components/schemas/User'}
     ProfileUpdate:
       type: object
       additionalProperties: false
@@ -2347,7 +2765,7 @@ components:
       required: [offerId, companyId, title, description, workMode, status, createdAt]
       properties:
         offerId: {type: string, format: uuid}
-        companyId: {type: string, format: uuid}
+        companyId: {type: string, format: uuid, description: 'Cognito sub of the company'}
         companyName:
           type: string
           description: Snapshot of the company name copied from the company profile when the offer is created. Not updated when the profile changes.
@@ -2416,9 +2834,9 @@ components:
         the company profile or the student profile change. The company never receives the student's
         e-mail address or phone number.
       properties:
-        studentId: {type: string, format: uuid}
+        studentId: {type: string, format: uuid, description: 'Cognito sub of the student'}
         offerId: {type: string, format: uuid}
-        companyId: {type: string, format: uuid}
+        companyId: {type: string, format: uuid, description: 'Cognito sub of the company'}
         status: {$ref: '#/components/schemas/ApplicationStatus'}
         offerTitle: {type: string, description: Snapshot of the offer title (student's list)}
         companyName: {type: string, description: Snapshot of the company name (student's list)}
@@ -2467,7 +2885,7 @@ components:
         snapshots). It never contains the e-mail, the phone, any ID number or birth data, any convention
         field, the account creation date or the S3 key of the CV.
       properties:
-        studentId: {type: string, format: uuid}
+        studentId: {type: string, format: uuid, description: 'Cognito sub of the student'}
         firstName: {type: string}
         lastName: {type: string}
         etab: {type: string, description: Institution id}
@@ -2498,8 +2916,8 @@ components:
       required: [conventionId, studentId, companyId, offerId, etab, state, templateVersion, completion, documentHash, signatures, createdAt]
       properties:
         conventionId: {type: string, format: uuid}
-        studentId: {type: string, format: uuid}
-        companyId: {type: string, format: uuid}
+        studentId: {type: string, format: uuid, description: 'Cognito sub of the student'}
+        companyId: {type: string, format: uuid, description: 'Cognito sub of the company'}
         offerId: {type: string, format: uuid}
         etab: {type: string}
         studentName: {type: string, description: Snapshot of the student's name copied when the convention is created. Not updated afterwards.}
@@ -2770,7 +3188,7 @@ components:
       type: object
       required: [userId, firstName, lastName]
       properties:
-        userId: {type: string, format: uuid}
+        userId: {type: string, format: uuid, description: 'Cognito sub of the teacher'}
         firstName: {type: string}
         lastName: {type: string}
         etab: {type: string}
@@ -2782,8 +3200,8 @@ components:
         Names and titles are snapshots copied when the supervision record is created (student request or
         direct assignment) and are not updated when the profiles or the offer change.
       properties:
-        studentId: {type: string, format: uuid}
-        teacherId: {type: string, format: uuid}
+        studentId: {type: string, format: uuid, description: 'Cognito sub of the student'}
+        teacherId: {type: string, format: uuid, description: 'Cognito sub of the teacher'}
         status: {$ref: '#/components/schemas/SupervisionStatus'}
         etab: {type: string}
         studentName: {type: string, description: Snapshot}
@@ -2799,7 +3217,7 @@ components:
       additionalProperties: false
       required: [teacherId]
       properties:
-        teacherId: {type: string, format: uuid}
+        teacherId: {type: string, format: uuid, description: 'Cognito sub of the teacher'}
     SupervisionRespondRequest:
       type: object
       additionalProperties: false
@@ -2811,7 +3229,7 @@ components:
       additionalProperties: false
       required: [teacherId]
       properties:
-        teacherId: {type: string, format: uuid}
+        teacherId: {type: string, format: uuid, description: 'Cognito sub of the teacher'}
     SupervisionMe:
       type: object
       required: [supervision]
@@ -2828,7 +3246,7 @@ components:
       type: object
       required: [studentId, week, content, submittedAt, validated, state, changeHistory]
       properties:
-        studentId: {type: string, format: uuid}
+        studentId: {type: string, format: uuid, description: 'Cognito sub of the student'}
         week: {type: string, example: 2026-W42}
         content: {type: string}
         submittedAt: {type: string, format: date-time}
@@ -2886,7 +3304,7 @@ components:
         title, studentName, companyName, teacherName and offerTitle are snapshots written when the S3 event
         creates the version. They are not updated when the profiles or the offer change.
       properties:
-        studentId: {type: string, format: uuid}
+        studentId: {type: string, format: uuid, description: 'Cognito sub of the student'}
         version: {type: integer, minimum: 1}
         title: {type: string, description: Title given by the student when asking for the upload URL; absent when none was given}
         studentName: {type: string, description: Snapshot}
@@ -2895,8 +3313,8 @@ components:
         offerTitle: {type: string, description: Snapshot}
         sha256: {type: string}
         status: {$ref: '#/components/schemas/ReportStatus'}
-        companyId: {type: string, format: uuid}
-        teacherId: {type: string, format: uuid}
+        companyId: {type: string, format: uuid, description: 'Cognito sub of the company'}
+        teacherId: {type: string, format: uuid, description: 'Cognito sub of the teacher'}
         companyDecision: {$ref: '#/components/schemas/ReportDecision'}
         teacherDecision: {$ref: '#/components/schemas/ReportDecision'}
         companyComment: {type: string}
