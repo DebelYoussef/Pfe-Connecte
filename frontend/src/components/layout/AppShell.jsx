@@ -76,8 +76,18 @@ function ShellContent({
               locked = false,
               lockedTooltip,
             }) => {
-              const badgeValue =
-                badge === "unread" ? notifications?.unreadCount : badge;
+              const isUnreadBadge = badge === "unread";
+              const badgeValue = isUnreadBadge
+                ? notifications?.unreadCount
+                  ? `${notifications.unreadCount}${notifications.hasMore ? "+" : ""}`
+                  : 0
+                : badge;
+              const hasBadge = typeof badgeValue === "string"
+                ? badgeValue.length > 0
+                : badgeValue > 0;
+              const badgeLabel = typeof badgeValue === "number" && badgeValue > 99
+                ? "99+"
+                : badgeValue;
               return (
                 <NavLink
                   key={to}
@@ -93,11 +103,7 @@ function ShellContent({
                 >
                   {Icon && <Icon size={18} />}
                   <span className="student-nav-label">{label}</span>
-                  {badgeValue > 0 && (
-                    <span className="nav-badge">
-                      {badgeValue > 99 ? "99+" : badgeValue}
-                    </span>
-                  )}
+                  {hasBadge && <span className="nav-badge">{badgeLabel}</span>}
                   {locked && <Lock className="nav-lock" size={13} />}
                 </NavLink>
               );

@@ -31,6 +31,12 @@ import {
   signConvention as signStoredConvention,
   toConventionView,
 } from "./mock/conventionStore";
+import {
+  REAL as NOTIFICATIONS_REAL,
+  listNotifications as listRealNotifications,
+  markNotificationRead as markRealNotificationRead,
+  markAllRead as markAllRealNotificationsRead,
+} from "./services.notifications";
 
 export const REAL = {
   me: true,
@@ -40,7 +46,7 @@ export const REAL = {
   pdf: CONVENTION_REAL.pdf,
   teachers: false,
   supervision: false,
-  notifications: false,
+  notifications: NOTIFICATIONS_REAL.notifications,
 };
 
 export const RESPONSABLE_DATA_CHANGED_EVENT = "pfe:responsable-data-changed";
@@ -193,6 +199,7 @@ export async function getConvention(conventionId) {
 }
 
 export async function listNotifications({ limit = 100, cursor } = {}) {
+  if (REAL.notifications) return listRealNotifications({ limit, cursor });
   const safeLimit = Number(limit) > 0 ? Number(limit) : 100;
   const start = cursor ? Math.max(0, Number(cursor) || 0) : 0;
   const page = notifications.slice(start, start + safeLimit);
@@ -204,10 +211,22 @@ export async function listNotifications({ limit = 100, cursor } = {}) {
 }
 
 export async function markNotificationRead(id) {
+  if (REAL.notifications) return markRealNotificationRead(id);
   const item = notifications.find((notification) => notification.id === id);
   if (!item) return mockError(404, "NOT_FOUND", "Notification introuvable.");
   item.read = true;
   return wait({ ...item });
+}
+
+export async function markAllNotificationsRead() {
+  if (REAL.notifications) return markAllRealNotificationsRead();
+  let updated = 0;
+  notifications = notifications.map((item) => {
+    if (item.read) return item;
+    updated += 1;
+    return { ...item, read: true };
+  });
+  return wait({ updated });
 }
 
 export function isBlocked(convention) {

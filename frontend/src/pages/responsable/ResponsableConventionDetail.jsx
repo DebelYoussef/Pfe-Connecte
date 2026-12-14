@@ -634,7 +634,7 @@ export default function ResponsableConventionDetail() {
           Une partie a demandé une modification : les signatures ont été annulées.
         </div>
       ) : null}
-      <ConventionTracker doneSteps={trackerDone} waitingFor={waitingFor} />
+      <ConventionTracker doneSteps={trackerDone} waitingFor={waitingFor} state={convention.state} />
       <CompletionMeters
         studentProgress={progress.student}
         companyProgress={progress.company}

@@ -787,6 +787,7 @@ export default function CompanyConvention() {
       <ConventionTracker
         doneSteps={trackerDone}
         waitingFor={waitFor}
+        state={convention.state}
       />
       <NextStepCard next={companyNextStep} onAction={handleNextStep} />
       <CompletionMeters

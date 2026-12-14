@@ -9,18 +9,21 @@ import {
 import {
   listNotifications as listStudentNotifications,
   markNotificationRead as markStudentNotificationRead,
+  markAllNotificationsRead as markStudentNotificationsRead,
 } from "../services";
+import { getUser } from "../auth";
+import { getNotificationErrorMessage } from "../lib/notificationRouting";
 const Context = createContext(null);
 const studentService = {
   listNotifications: listStudentNotifications,
   markNotificationRead: markStudentNotificationRead,
+  markAllRead: markStudentNotificationsRead,
 };
 const PAGE_SIZE = 20;
 
 export function NotificationsProvider({
   children,
   service = studentService,
-  autoRefresh = false,
 }) {
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -28,102 +31,101 @@ export function NotificationsProvider({
   const [error, setError] = useState(null);
   const [nextCursor, setNextCursor] = useState(null);
   const load = useCallback(async ({ append = false, cursor } = {}) => {
-      if (append) setLoadingMore(true);
-      else setLoading(true);
-      setError(null);
-      try {
-        const data = await service.listNotifications({
-          limit: PAGE_SIZE,
-          cursor,
-        });
-        setItems((current) =>
-          append
-            ? [
-                ...current,
-                ...data.items.filter(
-                  (item) => !current.some((loaded) => loaded.id === item.id),
-                ),
-              ]
-            : data.items,
-        );
-        setNextCursor(data.nextCursor || null);
-        return data;
-      } catch (loadError) {
-        setError(loadError);
-        return null;
-      } finally {
-        if (append) setLoadingMore(false);
-        else setLoading(false);
-      }
-    }, [service]);
+    if (append) setLoadingMore(true);
+    else setLoading(true);
+    setError(null);
+    try {
+      const data = await service.listNotifications({ limit: PAGE_SIZE, cursor });
+      setItems((current) =>
+        append
+          ? [
+              ...current,
+              ...(data.items || []).filter(
+                (item) => !current.some((loaded) => loaded.id === item.id),
+              ),
+            ]
+          : data.items || [],
+      );
+      setNextCursor(data.nextCursor || null);
+      return data;
+    } catch (loadError) {
+      setError(
+        { ...loadError, message: getNotificationErrorMessage(loadError) },
+      );
+      return null;
+    } finally {
+      if (append) setLoadingMore(false);
+      else setLoading(false);
+    }
+  }, [service]);
   useEffect(() => {
     let active = true;
+    let timer = null;
+    const startTimer = () => {
+      if (timer) window.clearInterval(timer);
+      timer = window.setInterval(refreshVisible, 60000);
+    };
     const refreshVisible = () => {
-      if (active && !document.hidden) {
-        void Promise.resolve().then(() => {
-          if (active) return load();
-          return null;
-        });
+      if (active && !document.hidden && getUser()) {
+        void load();
       }
     };
-    void Promise.resolve().then(() => {
-      if (active) return load();
-      return null;
-    });
-    const refreshMockJournals = () => {
-      if (active) void Promise.resolve().then(() => load());
-    };
-    window.addEventListener("pfe:mock-journals-changed", refreshMockJournals);
-    if (autoRefresh) {
-      const timer = window.setInterval(refreshVisible, 60000);
-      window.addEventListener("focus", refreshVisible);
-      document.addEventListener("visibilitychange", refreshVisible);
-      return () => {
+    const refreshSession = () => {
+      if (!getUser()) {
         active = false;
-        window.clearInterval(timer);
-        window.removeEventListener("focus", refreshVisible);
-        document.removeEventListener("visibilitychange", refreshVisible);
-        window.removeEventListener("pfe:mock-journals-changed", refreshMockJournals);
-      };
+        if (timer) window.clearInterval(timer);
+        timer = null;
+        setItems([]);
+        setNextCursor(null);
+        setError(null);
+        setLoading(false);
+        return;
+      }
+      if (!active) active = true;
+      startTimer();
+      void load();
+    };
+    if (getUser()) {
+      void load();
+      startTimer();
+    } else {
+      setLoading(false);
     }
+    window.addEventListener("focus", refreshVisible);
+    window.addEventListener("storage", refreshSession);
+    window.addEventListener("pfe:session-updated", refreshSession);
+    document.addEventListener("visibilitychange", refreshVisible);
     return () => {
       active = false;
-      window.removeEventListener("pfe:mock-journals-changed", refreshMockJournals);
+      if (timer) window.clearInterval(timer);
+      window.removeEventListener("focus", refreshVisible);
+      window.removeEventListener("storage", refreshSession);
+      window.removeEventListener("pfe:session-updated", refreshSession);
+      document.removeEventListener("visibilitychange", refreshVisible);
     };
-  }, [autoRefresh, load]);
+  }, [load]);
   const unread = items.filter((item) => !item.read).length;
   const markRead = useCallback(async (id) => {
-    await service.markNotificationRead(id);
+    try {
+      await service.markNotificationRead(id);
+    } catch (markError) {
+      if (markError?.status !== 404) throw markError;
+    }
     setItems((current) =>
       current.map((item) => (item.id === id ? { ...item, read: true } : item)),
     );
   }, [service]);
   const markAll = useCallback(async () => {
     const snapshot = items;
-    const unreadItems = snapshot.filter((item) => !item.read);
-    if (!unreadItems.length) return;
-    if (!autoRefresh) {
-      await Promise.all(
-        unreadItems.map((item) => service.markNotificationRead(item.id)),
-      );
-      setItems((current) => current.map((item) => ({ ...item, read: true })));
-      return;
-    }
+    if (!snapshot.some((item) => !item.read)) return;
     setItems(snapshot.map((item) => ({ ...item, read: true })));
     try {
-      /* NEEDS BACKEND (read-all endpoint) */
-      for (let index = 0; index < unreadItems.length; index += 4) {
-        await Promise.all(
-          unreadItems
-            .slice(index, index + 4)
-            .map((item) => service.markNotificationRead(item.id)),
-        );
-      }
+      await service.markAllRead();
     } catch (markError) {
       setItems(snapshot);
       throw markError;
     }
-  }, [autoRefresh, items, service]);
+  }, [items, service]);
   const loadMore = useCallback(async () => {
     if (!nextCursor || loadingMore) return null;
     return load({ append: true, cursor: nextCursor });
@@ -142,7 +144,8 @@ export function NotificationsProvider({
       markAll,
       loadMore,
       refresh,
-      refreshOnOpen: autoRefresh,
+      refreshOnOpen: true,
+      hasMore: Boolean(nextCursor),
     }),
     [
       items,
@@ -155,7 +158,6 @@ export function NotificationsProvider({
       markAll,
       loadMore,
       refresh,
-      autoRefresh,
     ],
   );
   return (

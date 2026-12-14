@@ -1,43 +1,14 @@
-import {
-  Bell,
-  BookOpen,
-  Building2,
-  BriefcaseBusiness,
-  CheckCheck,
-  FileClock,
-  FileText,
-  Layers,
-  ShieldAlert,
-  UsersRound,
-} from "lucide-react";
+import { Bell, CheckCheck } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useNotifications } from "../context/NotificationsContext";
 import Toast from "./ui/Toast";
 import Tooltip from "./ui/Tooltip";
-const iconFor = {
-  APPLICATION: BriefcaseBusiness,
-  APPLICATION_STATUS: BriefcaseBusiness,
-  CONVENTION: FileText,
-  SUPERVISION: UsersRound,
-  JOURNAL: BookOpen,
-  REPORT: FileText,
-  OFFER: BriefcaseBusiness,
-  REMINDER: Bell,
-  INSTITUTION_WITHOUT_RESPONSABLE: Building2,
-  DEPARTMENT_WITHOUT_SPECIALTY: Layers,
-  CONVENTION_WAITING_NO_RESPONSABLE: FileClock,
-  ADMIN_ACCOUNT_CREATED: ShieldAlert,
-  ADMIN_ROLE_GRANTED: ShieldAlert,
-};
-function destinationFor(notificationRouteMap, item, homePath) {
-  const destination = notificationRouteMap?.[item.refType];
-  if (!destination) return homePath;
-  const refId = item.type === "DEPARTMENT_WITHOUT_SPECIALTY"
-    ? item.refId?.split("#")[0]
-    : item.refId;
-  return destination.replace("{refId}", encodeURIComponent(refId || ""));
-}
+import {
+  getNotificationDestination,
+  getNotificationErrorMessage,
+  getNotificationIcon,
+} from "../lib/notificationRouting";
 
 function createdLabel(createdAt) {
   const date = new Date(createdAt);
@@ -55,7 +26,8 @@ export default function NotificationBell({
 }) {
   const {
     items,
-    unread,
+    unreadCount,
+    hasMore,
     markRead,
     markAll,
     refresh,
@@ -76,8 +48,8 @@ export default function NotificationBell({
     try {
       await markAll();
     } catch (error) {
-      setActionError(error?.message || "Les notifications n’ont pas pu être mises à jour.");
-      setToast(error?.message || "Les notifications n’ont pas pu être mises à jour.");
+      setActionError(getNotificationErrorMessage(error));
+      setToast(getNotificationErrorMessage(error));
     } finally {
       setMarkingAll(false);
     }
@@ -88,12 +60,12 @@ export default function NotificationBell({
       try {
         await markRead(item.id);
       } catch (error) {
-        setActionError(error?.message || "Cette notification n’a pas pu être marquée comme lue.");
+        setActionError(getNotificationErrorMessage(error));
         return;
       }
     }
     setOpen(false);
-    navigate(destinationFor(notificationRouteMap, item, homePath));
+    navigate(getNotificationDestination(notificationRouteMap, item, homePath));
   }
 
   useEffect(() => {
@@ -124,9 +96,9 @@ export default function NotificationBell({
         }}
       >
         <Bell size={19} />
-        {unread > 0 && (
+        {unreadCount > 0 && (
           <span className="notification-count">
-            {unread > 9 ? "9+" : unread}
+            {hasMore ? `${unreadCount}+` : unreadCount > 99 ? "99+" : unreadCount}
           </span>
         )}
       </button>
@@ -138,7 +110,7 @@ export default function NotificationBell({
               content={
                 markingAll
                   ? "Mise à jour des notifications en cours"
-                  : unread
+                  : unreadCount
                   ? "Marquer toutes les notifications comme lues"
                   : "Aucune notification non lue"
               }
@@ -146,11 +118,11 @@ export default function NotificationBell({
               <button
                 type="button"
                 className="outlined-action interactive"
-                disabled={!unread || markingAll}
+                disabled={!unreadCount || markingAll}
                 title={
                   markingAll
                     ? "Mise à jour des notifications en cours"
-                    : unread
+                    : unreadCount
                     ? "Marquer toutes les notifications comme lues"
                     : "Aucune notification non lue"
                 }
@@ -163,7 +135,7 @@ export default function NotificationBell({
           </div>
           <div className="notification-popover-list">
             {items.slice(0, 5).map((item) => {
-              const Icon = iconFor[item.type] || Bell;
+              const Icon = getNotificationIcon(notificationRouteMap, item);
               return (
                 <button
                   className="notification-popover-row"

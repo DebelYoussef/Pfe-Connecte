@@ -16,8 +16,10 @@ import {
   listMyInterns,
   listCompanyNotifications,
   markCompanyNotificationRead,
+  markAllNotificationsRead,
 } from "../../services.company";
 import { countCompanyConventionActions } from "../../lib/companyConventionSummary";
+import { notificationRouteMaps } from "../../lib/notificationRouting";
 import { CompanyDataProvider, useCompanyData } from "./CompanyDataContext";
 
 const navigation = (conventionsToProcess, journalCount, applicationCounts) => [
@@ -53,17 +55,10 @@ const navigation = (conventionsToProcess, journalCount, applicationCounts) => [
   { to: "/company/profil", label: "Mon profil", icon: UserRound },
 ];
 
-const notificationRouteMap = {
-  APPLICATION: "/company/candidatures?offer={refId}",
-  CONVENTION: "/company/conventions/{refId}",
-  JOURNAL: "/company/journaux/{refId}",
-  REPORT: "/company/rapports",
-  OFFER: "/company/offres/{refId}",
-};
-
 const notificationService = {
   listNotifications: listCompanyNotifications,
   markNotificationRead: markCompanyNotificationRead,
+  markAllRead: markAllNotificationsRead,
 };
 
 function CompanyLayoutContent() {
@@ -115,7 +110,7 @@ function CompanyLayoutContent() {
         roleLabel="Entreprise"
         navItems={navigation(conventionsToProcess, journalCount, Object.keys(applicationCounts).length ? applicationCounts : null)}
         profilePath="/company/profil"
-        notificationRouteMap={notificationRouteMap}
+        notificationRouteMap={notificationRouteMaps.ENT}
         notificationService={notificationService}
       />
     </>

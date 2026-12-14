@@ -1,5 +1,10 @@
 import { getUser } from "./auth";
 import { api } from "./api";
+import {
+  listNotifications as listSharedNotifications,
+  markNotificationRead as markSharedNotificationRead,
+  markAllRead as markAllSharedNotificationsRead,
+} from "./services.notifications";
 
 export const REAL = {
   users: true,
@@ -259,28 +264,20 @@ export async function updateSpecialty(id, patch) {
 
 export async function listAdminNotifications({ limit = 20, cursor } = {}) {
   if (!REAL.notifications) {
-    throw {
-      status: 0,
-      code: "MOCK_MODE",
-      message: "Les notifications administrateur réelles sont désactivées.",
-      details: {},
-    };
+    return listSharedNotifications({ limit, cursor });
   }
-  return api(`/v1/notifications${queryString({ limit, cursor })}`);
+  return listSharedNotifications({ limit, cursor });
 }
 
 export async function markAdminNotificationRead(id) {
   if (!REAL.notifications) {
-    throw {
-      status: 0,
-      code: "MOCK_MODE",
-      message: "Les notifications administrateur réelles sont désactivées.",
-      details: {},
-    };
+    return markSharedNotificationRead(id);
   }
-  return api(`/v1/notifications/${encodeURIComponent(id)}/read`, {
-    method: "PATCH",
-  });
+  return markSharedNotificationRead(id);
+}
+
+export async function markAllAdminNotificationsRead() {
+  return markAllSharedNotificationsRead();
 }
 
 export async function getOverview() {

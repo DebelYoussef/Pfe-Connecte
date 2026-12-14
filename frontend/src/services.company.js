@@ -28,6 +28,12 @@ import {
   requestMockJournalChanges,
   validateMockJournalEntry,
 } from "./mock/journalStore";
+import {
+  REAL as NOTIFICATIONS_REAL,
+  listNotifications as listRealNotifications,
+  markNotificationRead as markRealNotificationRead,
+  markAllRead as markAllRealNotificationsRead,
+} from "./services.notifications";
 
 export const REAL = {
   me: true,
@@ -36,7 +42,7 @@ export const REAL = {
   conventions: CONVENTION_REAL.conventions,
   journals: false,
   reports: false,
-  notifications: false,
+  notifications: NOTIFICATIONS_REAL.notifications,
   pdf: CONVENTION_REAL.pdf,
 };
 
@@ -1810,6 +1816,9 @@ export async function simulateSupervisorReportDecision(
 }
 
 export async function listCompanyNotifications({ limit = 100, cursor = null } = {}) {
+  if (REAL.notifications) {
+    return listRealNotifications({ limit, cursor });
+  }
   const store = storeFor();
   const shared = listMockJournalNotifications("COMPANY");
   const items = [...shared, ...store.notifications.filter((item) =>
@@ -1821,6 +1830,9 @@ export async function listCompanyNotifications({ limit = 100, cursor = null } = 
 }
 
 export async function markCompanyNotificationRead(id) {
+  if (REAL.notifications) {
+    return markRealNotificationRead(id);
+  }
   const store = storeFor();
   const shared = markMockJournalNotificationRead(id);
   if (shared) return wait(copy(shared));
@@ -1832,11 +1844,18 @@ export async function markCompanyNotificationRead(id) {
 }
 
 export async function markAllCompanyNotificationsRead() {
+  if (REAL.notifications) {
+    return markAllRealNotificationsRead();
+  }
   const store = storeFor();
   store.notifications.forEach((notification) => {
     notification.read = true;
   });
   return wait({ updated: store.notifications.length });
+}
+
+export async function markAllNotificationsRead() {
+  return markAllCompanyNotificationsRead();
 }
 
 export function getCompanyConventionsToSignCount() {

@@ -5,6 +5,7 @@ import {
   REAL as ADMIN_REAL,
   listAdminNotifications,
   markAdminNotificationRead,
+  markAllAdminNotificationsRead,
 } from "./services.admin";
 import {
   createConventionFromApplication,
@@ -32,6 +33,12 @@ import {
   markMockJournalNotificationRead,
   putMockJournalEntry,
 } from "./mock/journalStore";
+import {
+  REAL as NOTIFICATIONS_REAL,
+  listNotifications as listRealNotifications,
+  markNotificationRead as markRealNotificationRead,
+  markAllRead as markAllRealNotificationsRead,
+} from "./services.notifications";
 
 // REAL/MOCK SWITCH. true = real API (src/api.js), false = the previous mock, per group.
 // Flip one group back to false if something breaks. Edit it here: the mock state below is built
@@ -44,6 +51,8 @@ const REAL = {
   conventions: CONVENTION_REAL.conventions,
   deadline: CONVENTION_REAL.deadline,
   pdf: CONVENTION_REAL.pdf,
+  notifications: NOTIFICATIONS_REAL.notifications,
+  teachers: true,
 };
 export { REAL };
 export const MOCK_SCENARIO = "supervised";
@@ -426,15 +435,24 @@ const teacherDirectory = [
     expertise: ["python", "data", "sql"],
   },
 ];
-export async function listTeachers({ etab, cursor } = {}) {
+export async function listTeachers({ etab, expertise, limit = 20, cursor } = {}) {
+  if (REAL.teachers) {
+    const query = new URLSearchParams();
+    if (expertise) query.set("expertise", expertise);
+    if (cursor) query.set("cursor", cursor);
+    query.set("limit", String(limit));
+    const suffix = query.toString();
+    return api(`/v1/teachers${suffix ? `?${suffix}` : ""}`);
+  }
+  // NEEDS BACKEND (supervision): local directory data is only the disabled REAL.teachers fallback.
   const matches = teacherDirectory.filter(
     (teacher) => !etab || teacher.etab === etab,
   );
   const offset = Number.parseInt(cursor || "0", 10) || 0;
-  const limit = 2;
+  const pageLimit = 2;
   return wait({
-    items: matches.slice(offset, offset + limit),
-    nextCursor: offset + limit < matches.length ? String(offset + limit) : null,
+    items: matches.slice(offset, offset + pageLimit),
+    nextCursor: offset + pageLimit < matches.length ? String(offset + pageLimit) : null,
   });
 }
 export async function requestSupervision(teacherId) {
@@ -601,8 +619,11 @@ let mockNotifications = REAL.applications
   ? allMockNotifications.filter((item) => item.type === "REMINDER")
   : allMockNotifications;
 export async function listNotifications({ limit = 20, cursor } = {}) {
-  if (getUser()?.role === "ADM" && ADMIN_REAL.notifications) {
-    return listAdminNotifications({ limit, cursor });
+  if (REAL.notifications) {
+    if (getUser()?.role === "ADM" && ADMIN_REAL.notifications) {
+      return listAdminNotifications({ limit, cursor });
+    }
+    return listRealNotifications({ limit, cursor });
   }
   const user = getUser() || {};
   const studentId = canonicalStudentId(user.userId, user.email);
@@ -619,8 +640,11 @@ export async function listNotifications({ limit = 20, cursor } = {}) {
   });
 }
 export async function markNotificationRead(id) {
-  if (getUser()?.role === "ADM" && ADMIN_REAL.notifications) {
-    return markAdminNotificationRead(id);
+  if (REAL.notifications) {
+    if (getUser()?.role === "ADM" && ADMIN_REAL.notifications) {
+      return markAdminNotificationRead(id);
+    }
+    return markRealNotificationRead(id);
   }
   const shared = markMockJournalNotificationRead(id);
   if (shared) return wait(shared);
@@ -628,6 +652,23 @@ export async function markNotificationRead(id) {
     item.id === id ? { ...item, read: true } : item,
   );
   return wait(mockNotifications.find((item) => item.id === id));
+}
+export async function markAllNotificationsRead() {
+  if (REAL.notifications) {
+    if (getUser()?.role === "ADM" && ADMIN_REAL.notifications) {
+      return markAllAdminNotificationsRead();
+    }
+    return markAllRealNotificationsRead();
+  }
+  const { items } = await listNotifications({ limit: 1000 });
+  let updated = 0;
+  for (const item of items) {
+    if (!item.read) {
+      await markNotificationRead(item.id);
+      updated += 1;
+    }
+  }
+  return { updated };
 }
 const PROFILE_API_FIELDS = [
   "firstName",

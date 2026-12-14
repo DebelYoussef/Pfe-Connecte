@@ -6,6 +6,12 @@ import {
   ensureMockJournalEntry,
   listMockJournalEntries,
 } from "./mock/journalStore";
+import {
+  REAL as NOTIFICATIONS_REAL,
+  listNotifications as listRealNotifications,
+  markNotificationRead as markRealNotificationRead,
+  markAllRead as markAllRealNotificationsRead,
+} from "./services.notifications";
 
 export const REAL = {
   me: true,
@@ -14,7 +20,7 @@ export const REAL = {
   journals: false,
   reports: false,
   reportPdf: false,
-  notifications: false,
+  notifications: NOTIFICATIONS_REAL.notifications,
 };
 
 export const MOCK_SCENARIO = "full";
@@ -780,7 +786,8 @@ export async function getReportPdfUrl(studentId, version) {
   });
 }
 
-export async function listTeacherNotifications() {
+export async function listTeacherNotifications({ limit = 20, cursor } = {}) {
+  if (REAL.notifications) return listRealNotifications({ limit, cursor });
   const items = store.notifications
     .slice()
     .sort((left, right) => right.createdAt.localeCompare(left.createdAt))
@@ -789,7 +796,20 @@ export async function listTeacherNotifications() {
 }
 
 export async function markTeacherNotificationRead(id) {
+  if (REAL.notifications) return markRealNotificationRead(id);
   const item = store.notifications.find((notification) => notification.id === id);
   if (item) item.read = true;
   return wait(item ? { ...item } : undefined);
+}
+
+export async function markAllTeacherNotificationsRead() {
+  if (REAL.notifications) return markAllRealNotificationsRead();
+  let updated = 0;
+  for (const notification of store.notifications) {
+    if (!notification.read) {
+      notification.read = true;
+      updated += 1;
+    }
+  }
+  return wait({ updated });
 }
