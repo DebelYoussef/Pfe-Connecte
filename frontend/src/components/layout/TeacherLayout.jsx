@@ -12,18 +12,15 @@ import {
   getRequestedSupervisionCount,
   listTeacherNotifications,
   markTeacherNotificationRead,
+  markAllTeacherNotificationsRead,
   subscribeToTeacherData,
 } from "../../services.teacher";
-
-const notificationRouteMap = {
-  SUPERVISION: "/teacher/demandes",
-  REPORT: "/teacher/rapports",
-  JOURNAL: "/teacher/etudiants/{refId}",
-};
+import { notificationRouteMaps } from "../../lib/notificationRouting";
 
 const notificationService = {
   listNotifications: listTeacherNotifications,
   markNotificationRead: markTeacherNotificationRead,
+  markAllRead: markAllTeacherNotificationsRead,
 };
 
 export default function TeacherLayout() {
@@ -63,7 +60,7 @@ export default function TeacherLayout() {
       roleLabel="Enseignant"
       navItems={navItems}
       profilePath="/teacher/profil"
-      notificationRouteMap={notificationRouteMap}
+      notificationRouteMap={notificationRouteMaps.ENS}
       notificationService={notificationService}
     />
   );

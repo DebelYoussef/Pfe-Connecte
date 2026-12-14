@@ -20,17 +20,14 @@ import {
   listConventions,
   listNotifications,
   markNotificationRead,
+  markAllNotificationsRead,
 } from "../../services.responsable";
-
-const notificationRouteMap = {
-  CONVENTION: "/responsable/conventions/{refId}",
-  SUPERVISION: "/responsable/encadrement",
-  REMINDER: "/responsable",
-};
+import { notificationRouteMaps } from "../../lib/notificationRouting";
 
 const notificationService = {
   listNotifications,
   markNotificationRead,
+  markAllRead: markAllNotificationsRead,
 };
 
 export default function ResponsableLayout() {
@@ -103,7 +100,7 @@ export default function ResponsableLayout() {
       roleLabel="Responsable"
       navItems={navItems}
       profilePath="/responsable/profil"
-      notificationRouteMap={notificationRouteMap}
+      notificationRouteMap={notificationRouteMaps.RESP}
       notificationService={notificationService}
       errorBanner={error ? {
         title: "Impossible de mettre à jour les compteurs des conventions",

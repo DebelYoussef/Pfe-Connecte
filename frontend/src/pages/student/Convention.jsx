@@ -588,7 +588,7 @@ export default function Convention() {
         subtitle="Complétez, vérifiez et suivez votre convention de stage."
         action={<StatusBadge status={convention.state} />}
       />
-      <ConventionTracker doneSteps={trackerDone} waitingFor={waitingFor} />
+      <ConventionTracker doneSteps={trackerDone} waitingFor={waitingFor} state={convention.state} />
 
       <NextStepCard next={studentNextStep} onAction={handleNextStep} />
       <CompletionMeters

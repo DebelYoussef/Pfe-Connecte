@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Search, UserRound } from 'lucide-react'
 import LockedPage from '../../components/LockedPage'
 import PageHeader from '../../components/ui/PageHeader'
@@ -8,6 +8,7 @@ import StatusBadge from '../../components/ui/StatusBadge'
 import Toast from '../../components/ui/Toast'
 import Tooltip from '../../components/ui/Tooltip'
 import useInternshipStatus from '../../hooks/useInternshipStatus'
+import useReferenceData from '../../hooks/useReferenceData'
 import { getUser } from '../../auth'
 import { getMe, getMySupervision, listTeachers, requestSupervision } from '../../services'
 
@@ -25,6 +26,9 @@ export default function Supervisor() {
   const [supervision, setSupervision] = useState(null)
   const [teachers, setTeachers] = useState([])
   const [nextCursor, setNextCursor] = useState(null)
+  const [directoryUnavailable, setDirectoryUnavailable] = useState(false)
+  const [directoryFailed, setDirectoryFailed] = useState(false)
+  const [directoryRetrying, setDirectoryRetrying] = useState(false)
   const [query, setQuery] = useState('')
   const [expertiseFilter, setExpertiseFilter] = useState('')
   const [selected, setSelected] = useState(null)
@@ -33,6 +37,33 @@ export default function Supervisor() {
   const [loading, setLoading] = useState(true)
   const [loadingMore, setLoadingMore] = useState(false)
   const [requesting, setRequesting] = useState(false)
+  const referenceData = useReferenceData()
+
+  const loadDirectory = useCallback(async ({ etab, cursor, append = false } = {}) => {
+    setDirectoryRetrying(!append)
+    if (append) setLoadingMore(true)
+    setDirectoryFailed(false)
+    setDirectoryUnavailable(false)
+    setError(null)
+    try {
+      const directory = await listTeachers({ etab, cursor })
+      setTeachers((current) => append ? [...current, ...directory.items] : directory.items)
+      setNextCursor(directory.nextCursor)
+      return true
+    } catch (directoryError) {
+      setDirectoryFailed(true)
+      const unavailable =
+        directoryError?.status === 404 ||
+        directoryError?.status === 0 ||
+        directoryError?.code === 'NETWORK_ERROR'
+      setDirectoryUnavailable(unavailable)
+      if (!unavailable) setError(directoryError)
+      return false
+    } finally {
+      setDirectoryRetrying(false)
+      setLoadingMore(false)
+    }
+  }, [])
 
   useEffect(() => {
     let active = true
@@ -53,16 +84,14 @@ export default function Supervisor() {
         setProfile(nextProfile)
         setSupervision(nextSupervision)
         if (!nextSupervision || nextSupervision.status === 'DECLINED') {
-          const directory = await listTeachers({ etab: nextProfile.etab })
+          await loadDirectory({ etab: nextProfile.etab })
           if (!active) return
-          setTeachers(directory.items)
-          setNextCursor(directory.nextCursor)
         }
       })
       .catch((loadError) => setError(loadError))
       .finally(() => active && setLoading(false))
     return () => { active = false }
-  }, [])
+  }, [loadDirectory])
 
   const directoryVisible = !supervision || supervision.status === 'DECLINED'
   const expertiseOptions = useMemo(() => [...new Set(teachers.flatMap((teacher) => teacher.expertise ?? []))].sort((a, b) => a.localeCompare(b, 'fr')), [teachers])
@@ -78,16 +107,11 @@ export default function Supervisor() {
 
   async function loadMore() {
     if (!nextCursor || !profile?.etab || loadingMore) return
-    setLoadingMore(true)
-    try {
-      const result = await listTeachers({ etab: profile.etab, cursor: nextCursor })
-      setTeachers((current) => [...current, ...result.items])
-      setNextCursor(result.nextCursor)
-    } catch (loadError) {
-      setError(loadError)
-    } finally {
-      setLoadingMore(false)
-    }
+    await loadDirectory({ etab: profile.etab, cursor: nextCursor, append: true })
+  }
+
+  const retryDirectory = () => {
+    if (profile?.etab) void loadDirectory({ etab: profile.etab })
   }
 
   async function request() {
@@ -114,6 +138,11 @@ export default function Supervisor() {
   const assigned = supervision?.status === 'ASSIGNED' || supervision?.status === 'ACCEPTED'
   const requested = supervision?.status === 'REQUESTED'
   const teacherName = supervision ? getTeacherName(supervision) : ''
+  const institutionName =
+    referenceData.institutions.find(
+      (institution) =>
+        institution.id === profile?.etab || institution.code === profile?.etab,
+    )?.name || profile?.etab || 'votre établissement'
 
   return (
     <section className="student-page">
@@ -145,11 +174,13 @@ export default function Supervisor() {
       {directoryVisible && (
         <div className="teacher-directory">
           <div className="directory-head supervisor-directory-head">
-            <div><h2>Annuaire des enseignants</h2><p>Enseignants de {profile?.etab || 'votre établissement'}.</p></div>
-            <label>
-              <Search aria-hidden="true" size={16} />
-              <input aria-label="Rechercher par nom ou expertise" placeholder="Rechercher par nom ou expertise" value={query} onChange={(event) => setQuery(event.target.value)} />
-            </label>
+            <div><h2>Annuaire des enseignants</h2><p>Enseignants de {institutionName}.</p></div>
+            <Tooltip content={directoryFailed ? "L’annuaire est indisponible." : "Rechercher par nom ou expertise"}>
+              <label>
+                <Search aria-hidden="true" size={16} />
+                <input aria-label="Rechercher par nom ou expertise" placeholder="Rechercher par nom ou expertise" value={query} disabled={directoryFailed} onChange={(event) => setQuery(event.target.value)} />
+              </label>
+            </Tooltip>
           </div>
           <div className="expertise-filter-chips" aria-label="Filtrer par expertise">
             <button type="button" className={!expertiseFilter ? 'active' : ''} aria-pressed={!expertiseFilter} onClick={() => setExpertiseFilter('')}>Toutes</button>
@@ -157,7 +188,19 @@ export default function Supervisor() {
               <button type="button" className={expertiseFilter === expertise ? 'active' : ''} aria-pressed={expertiseFilter === expertise} key={expertise} onClick={() => setExpertiseFilter(expertise)}>{expertise}</button>
             ))}
           </div>
-          {matchingTeachers.length ? (
+          {/* NEEDS BACKEND (supervision): the teacher directory depends on the deployed /v1/teachers route. */}
+          {directoryUnavailable ? (
+            <div className="supervision-empty" role="status">
+              <strong>Le service d'encadrement n'est pas encore disponible.</strong>
+              <Tooltip content={directoryRetrying ? 'Chargement de l’annuaire…' : 'Réessayer de charger l’annuaire.'}>
+                <span className="convention-disabled-action" tabIndex={directoryRetrying ? 0 : undefined}>
+                  <button className="secondary-button" type="button" disabled={directoryRetrying} onClick={retryDirectory}>
+                    {directoryRetrying ? 'Chargement…' : 'Réessayer'}
+                  </button>
+                </span>
+              </Tooltip>
+            </div>
+          ) : !directoryFailed && matchingTeachers.length ? (
             <div className="teachers-grid">
               {matchingTeachers.map((teacher) => (
                 <article className="teacher-card" key={teacher.userId}>
@@ -169,8 +212,8 @@ export default function Supervisor() {
                 </article>
               ))}
             </div>
-          ) : <p className="directory-empty">Aucun enseignant ne correspond à votre recherche.</p>}
-          {nextCursor && (
+          ) : !directoryFailed ? <p className="directory-empty">Aucun enseignant ne correspond à votre recherche.</p> : null}
+          {nextCursor && !directoryFailed && (
             <div className="load-more-wrap">
               {loadingMore ? (
                 <Tooltip content="Chargement des enseignants…"><span className="load-more-tooltip" tabIndex={0}><button className="secondary-button" type="button" disabled>Chargement…</button></span></Tooltip>
