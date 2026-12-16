@@ -1,35 +1,47 @@
-"""Reproducible, idempotent demo data (fixed random seed, deterministic ids).
+"""Idempotent demo data (fixed random seed). User ids are Cognito subs, so they change at every deployment.
 
-  python infra/seed.py             # write to DynamoDB
-  python infra/seed.py --dry-run   # only print counts
+  python infra/seed.py             # create the Cognito users, then write to DynamoDB
+  python infra/seed.py --dry-run   # fake subs, no AWS call at all: only prints the counts
 
 200 students, 40 companies, 30 teachers, 2 responsables, 1 admin, 120 offers,
 100 archived subjects, 3 institutions, each with the structured convention template version 1
 (Appendix A of docs/schema.md, Reference CONV_TEMPLATE "{etab}#v1") and its SETTINGS item
 {deadline, deadlineEnabled, templateVersion = 1}. No convention is seeded: they are created through the API.
-Every user has gsiAll = "ALL" (partition key of the Users.allByCreatedAt index).
+Every user has gsiAll = "ALL" (partition key of the Users.allByCreatedAt index) and authProvider PASSWORD.
+Every demo person is first created in Amazon Cognito (confirmed, verified e-mail, permanent password, no
+e-mail sent) through lambdas/common/cognito.py; the returned `sub` is the userId of the Users item and
+the value of every attribute that points to that user (Offers.companyId, Reference EMAIL.userId).
+Offers, archived subjects and every other item that is not a user keep deterministic ids.
 Offers carry companyName (copied from the seeded company) and workMode (ONSITE, HYBRID, REMOTE in
 turn). Some users carry a bio and links; a few students also have a skills list as always. No CV file
 and no cv* attribute is seeded (a CV is uploaded through the API: Users.cvUploadedAt decides).
 Institut C (ETAB3) has no responsable and its department GENIE has no specialty, so the admin
 warnings can be tested: run_config_health opens INSTITUTION_WITHOUT_RESPONSABLE#ETAB3 and
 DEPARTMENT_WITHOUT_SPECIALTY#ETAB3#GENIE.
-All demo accounts share the password below (one PBKDF2 hash reused: demo data only).
+All demo accounts share the password below (demo data only; it is never stored by our tables).
 """
 import argparse
+import json
+import os
 import pathlib
 import random
 import sys
+import threading
+import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "lambdas"))
 
 import config as C  # noqa: E402
-from common.auth import hash_password  # noqa: E402
+from common import cognito  # noqa: E402
 from common.validate import normalize  # noqa: E402
 
 PASSWORD = "Test1234!"
+COGNITO_WORKERS = 4        # small bounded concurrency: Cognito throttles the admin APIs
+COGNITO_RETRIES = 6        # attempts per call on TooManyRequests (exponential backoff)
+PROGRESS_EVERY = 25
 NS = uuid.UUID("6f1c2f4e-0c1d-4a53-9a70-3f4f3c1b2a11")
 CREATED = "2026-09-01T00:00:00Z"
 
@@ -158,7 +170,21 @@ def default_template():
 
 
 def uid(kind, i):
+    """Deterministic id of an item that is not a user (offers, archived subjects)."""
     return str(uuid.uuid5(NS, f"{kind}-{i}"))
+
+
+def people():
+    """(seed key, e-mail) of every demo user, in creation order. The key is `<kind><n>`: admin1,
+    resp1, ens3, ent1, etu36..."""
+    kinds = (("admin", 1), ("resp", len(ETABS)), ("ens", 30), ("ent", 40), ("etu", 200))
+    return [(f"{kind}{i}", f"{kind}{i}@pfe.test") for kind, count in kinds
+            for i in range(1, count + 1)]
+
+
+def fake_subs():
+    """Stand-ins for the Cognito subs (dry run and tests): a stable UUID per seed key."""
+    return {key: str(uuid.uuid5(NS, f"fake-sub-{key}")) for key, _ in people()}
 
 
 def specialty_code(name):
@@ -166,7 +192,10 @@ def specialty_code(name):
     return normalize(name).replace(" ", "-")
 
 
-def build(password_hash):
+def build(subs=None):
+    """(items by table, accounts by role). `subs` maps a seed key (etu36, ent1, resp1...) to the
+    Cognito sub of that person; without it the fake subs are used."""
+    subs = fake_subs() if subs is None else subs
     rng = random.Random(42)
     etab_ids = list(ETABS)
     items = {name: [] for name in C.TABLES}
@@ -174,7 +203,7 @@ def build(password_hash):
 
     def user(kind, i, role, **extra):
         email = f"{kind}{i}@pfe.test"
-        item = {"userId": uid(kind, i), "email": email, "passwordHash": password_hash,
+        item = {"userId": subs[f"{kind}{i}"], "email": email, "authProvider": "PASSWORD",
                 "role": role, "createdAt": CREATED, "gsiAll": "ALL", **extra}
         items["Users"].append(item)
         items["Reference"].append({"type": "EMAIL", "id": email, "userId": item["userId"]})
@@ -258,11 +287,86 @@ def build(password_hash):
     return items, accounts
 
 
+# ------------------------------------------------------------------ Cognito users
+def load_cognito_env(outputs=None):
+    """COGNITO_USER_POOL_ID and COGNITO_CLIENT_ID from the environment, else from infra/outputs.json
+    (written by deploy.py)."""
+    if os.environ.get("COGNITO_USER_POOL_ID") and os.environ.get("COGNITO_CLIENT_ID"):
+        return
+    path = outputs or ROOT / "infra" / "outputs.json"
+    data = json.loads(path.read_text()).get("cognito", {}) if path.exists() else {}
+    if not (data.get("userPoolId") and data.get("clientId")):
+        raise SystemExit("No Cognito user pool: run `python infra/deploy.py` first.")
+    os.environ.setdefault("COGNITO_USER_POOL_ID", data["userPoolId"])
+    os.environ.setdefault("COGNITO_CLIENT_ID", data["clientId"])
+
+
+def _with_backoff(fn, sleep, attempts=COGNITO_RETRIES):
+    delay = 0.5
+    for attempt in range(attempts):
+        try:
+            return fn()
+        except cognito.TooManyRequests:
+            if attempt == attempts - 1:
+                raise
+            sleep(delay)
+            delay = min(delay * 2, 16)
+
+
+def ensure_cognito_user(adapter, email, sleep=time.sleep):
+    """The sub of the confirmed demo user: looked up when it exists, created otherwise. A user stuck
+    in another state (an interrupted earlier run) is deleted and created again."""
+    existing = _with_backoff(lambda: adapter.admin_get_user(email), sleep)
+    if existing and existing["status"] == "CONFIRMED" and existing.get("sub"):
+        return existing["sub"]
+    if existing:
+        _with_backoff(lambda: adapter.admin_delete_user(email), sleep)
+    return _with_backoff(lambda: adapter.admin_create_confirmed_user(email, PASSWORD), sleep)
+
+
+def create_cognito_users(adapter, accounts=None, sleep=time.sleep, workers=COGNITO_WORKERS,
+                         log=print):
+    """seed key -> sub for every demo person. Idempotent, bounded concurrency, backoff on throttling,
+    progress every 25 users."""
+    accounts = people() if accounts is None else accounts
+    subs, done, lock = {}, [0], threading.Lock()
+
+    def one(entry):
+        key, email = entry
+        sub = ensure_cognito_user(adapter, email, sleep)
+        with lock:
+            subs[key] = sub
+            done[0] += 1
+            if done[0] % PROGRESS_EVERY == 0 or done[0] == len(accounts):
+                log(f"  Cognito users: {done[0]}/{len(accounts)}")
+        return sub
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        list(pool.map(one, accounts))
+    return {key: subs[key] for key, _ in accounts}
+
+
+def print_accounts(accounts):
+    print(f"\nDemo accounts (password: {PASSWORD})")
+    for role, email in accounts.items():
+        print(f"  {role:5} {email}")
+    print("  also: etu36@pfe.test, ent1@pfe.test, resp1@pfe.test, admin1@pfe.test")
+    print("\nNOTE: user ids are Cognito subs, so they change at every deployment (teardown, deploy, "
+          "seed again gives new ids).")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--dry-run", action="store_true",
+                        help="fake subs, no AWS call: only print the counts")
     args = parser.parse_args()
-    items, accounts = build(hash_password(PASSWORD))
+    if args.dry_run:
+        subs = fake_subs()
+    else:
+        load_cognito_env()
+        print("Creating the Cognito users (confirmed, no e-mail sent)")
+        subs = create_cognito_users(cognito.CognitoAdapter())
+    items, accounts = build(subs)
     for table_name, rows in items.items():
         if rows:
             print(f"{table_name:16} {len(rows)}")
@@ -281,6 +385,4 @@ if __name__ == "__main__":
     print("\nREMINDER: the Users table gained 2 GSIs (byRole, allByCreatedAt) and gsiAll, Reports gained "
           "byCompany and byTeacher, and the four Conventions indexes now project INCLUDE: "
           "existing tables need teardown, deploy, seed.")
-    print(f"\nTest accounts (password: {PASSWORD})")
-    for role, email in accounts.items():
-        print(f"  {role:5} {email}")
+    print_accounts(accounts)

@@ -1,4 +1,6 @@
-"""Delete everything deploy.py created. Order: API, Schedules, Lambdas, Layers, tables, buckets.
+"""Delete everything deploy.py created. Order: API (its JWT authorizer goes with it), Schedules, Lambdas,
+Layers, Cognito (hosted UI domain, then the user pool with its client, identity providers and users),
+tables, buckets.
 
   python infra/teardown.py --yes
 """
@@ -98,6 +100,49 @@ def delete_layers():
             raise
 
 
+def delete_cognito():
+    """The hosted UI domain, then every user pool named C.COGNITO_POOL_NAME (its app client and
+    identity providers go with it). Idempotent: whatever is already gone is skipped, a denied call is
+    reported and skipped."""
+    idp = aws("cognito-idp")
+    try:
+        pools, token = [], None
+        while True:
+            page = idp.list_user_pools(MaxResults=60, **({"NextToken": token} if token else {}))
+            pools += [p for p in page.get("UserPools", []) if p["Name"] == C.COGNITO_POOL_NAME]
+            token = page.get("NextToken")
+            if not token:
+                break
+    except ClientError as err:
+        if not _gone_or_denied(err, "list user pools"):
+            raise
+        return
+    for pool in pools:
+        pool_id = pool["Id"]
+        try:
+            domain = idp.describe_user_pool(UserPoolId=pool_id)["UserPool"].get("Domain")
+        except ClientError as err:
+            if not _gone_or_denied(err, f"user pool {pool_id}"):
+                raise
+            continue
+        domains = {domain, C.hosted_ui_prefix(ACCOUNT)} - {None}
+        for name in sorted(domains):
+            try:
+                idp.delete_user_pool_domain(Domain=name, UserPoolId=pool_id)
+                print(f"  - hosted UI domain {name}")
+            except ClientError as err:
+                # a domain that does not belong to this pool answers InvalidParameterException
+                if err.response["Error"]["Code"] != "InvalidParameterException" \
+                        and not _gone_or_denied(err, f"domain {name}"):
+                    raise
+        try:
+            idp.delete_user_pool(UserPoolId=pool_id)
+            print(f"  - user pool {pool_id}")
+        except ClientError as err:
+            if not _gone_or_denied(err, f"user pool {pool_id}"):
+                raise
+
+
 def delete_tables():
     ddb = aws("dynamodb")
     for logical in C.TABLES:
@@ -134,7 +179,7 @@ if __name__ == "__main__":
     # Phase 3: delete the SNS topic here.
     for label, step in (("API", delete_api), ("Schedules", delete_schedules),
                         ("Lambdas", delete_lambdas), ("Layers", delete_layers),
-                        ("Tables", delete_tables), ("Buckets", delete_buckets)):
+                        ("Cognito", delete_cognito), ("Tables", delete_tables), ("Buckets", delete_buckets)):
         print(label)
         step()
     (ROOT / "infra" / "outputs.json").unlink(missing_ok=True)
