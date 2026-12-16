@@ -91,8 +91,12 @@ class FakeLayerLambda:
 
 
 @pytest.fixture
-def deploy(stack):
-    return stack["deploy"]
+def deploy(stack, monkeypatch):
+    module = stack["deploy"]
+    monkeypatch.setattr(module, "cognito_environment", lambda: {
+        "COGNITO_USER_POOL_ID": "pool", "COGNITO_CLIENT_ID": "client",
+        "HOSTED_UI_DOMAIN": "", "GOOGLE_ENABLED": "false"})
+    return module
 
 
 @pytest.fixture
@@ -202,7 +206,6 @@ def test_the_layer_arn_is_attached_to_the_conventions_lambda_only_with_512_mb(
     for name, spec in lam.created.items():
         if name != "pfe-connect-conventions":
             assert spec["Layers"] == [] and spec["MemorySize"] == 256, name
-            assert "PUBLIC_APP_URL" not in spec["Environment"]["Variables"]
     assert len(lam.published) == 1
     for spec in lam.created.values():  # nobody but the vendored build carries reportlab
         names = zipfile.ZipFile(io.BytesIO(spec["Code"]["ZipFile"])).namelist()
@@ -220,7 +223,7 @@ def test_an_existing_lambda_gets_the_layer_and_the_memory_on_update(deploy, fake
 def test_public_app_url_defaults_to_localhost_and_the_deploy_warns(deploy, monkeypatch):
     monkeypatch.delenv("PUBLIC_APP_URL", raising=False)
     assert deploy.lambda_env("conventions")["Variables"]["PUBLIC_APP_URL"] == "http://localhost:5173"
-    assert "PUBLIC_APP_URL" not in deploy.lambda_env("offers")["Variables"]
+    assert deploy.lambda_env("offers")["Variables"]["PUBLIC_APP_URL"] == "http://localhost:5173"
     warning = deploy.public_url_warning()
     assert "PHONE" in warning and "http://localhost:5173/verify/" in warning
     monkeypatch.setenv("PUBLIC_APP_URL", "https://abc.ngrok.test")

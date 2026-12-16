@@ -7,8 +7,8 @@ import json
 import os
 import traceback
 
-from .auth import check_role, get_claims
-from .errors import ApiError, BadRequest, NotFound
+from .auth import build_claims, check_role, jwt_claims, load_profile
+from .errors import ApiError, BadRequest, Forbidden, NotFound
 from .log import get_logger
 
 
@@ -43,13 +43,30 @@ class Request:
         self.path_params = event.get("pathParameters") or {}
         self.query = event.get("queryStringParameters") or {}
         self.log = get_logger(self.request_id)
+        self._jwt = None
         self._claims = None
+        self.has_profile = False
+
+    @property
+    def jwt(self):
+        """Raw claims of the Cognito ID token, as validated by API Gateway (401 when absent)."""
+        if self._jwt is None:
+            self._jwt = jwt_claims(self.event)
+        return self._jwt
+
+    def resolve(self, allow_no_profile=False):
+        """Claims + Users lookup. 403 PROFILE_REQUIRED when the token has no profile, unless allowed."""
+        if self._claims is None:
+            profile = load_profile(self.jwt["sub"])
+            if profile is None and not allow_no_profile:
+                raise Forbidden("Complete your profile", code="PROFILE_REQUIRED")
+            self.has_profile = profile is not None
+            self._claims = build_claims(self.jwt, profile)
+        return self._claims
 
     @property
     def claims(self):
-        if self._claims is None:
-            self._claims = get_claims(self.event)
-        return self._claims
+        return self.resolve()
 
     @property
     def user_id(self):
@@ -84,9 +101,11 @@ class Router:
     def __init__(self):
         self._routes = {}
 
-    def route(self, key, roles=None, public=False):
+    def route(self, key, roles=None, public=False, allow_no_profile=False):
+        """public: no claims needed. allow_no_profile: a valid token whose sub has no Users item is
+        accepted (GET /v1/me and POST /v1/auth/complete-profile only)."""
         def decorator(fn):
-            self._routes[key] = (fn, roles, public)
+            self._routes[key] = (fn, roles, public, allow_no_profile)
             return fn
         return decorator
 
@@ -96,9 +115,9 @@ class Router:
             entry = self._routes.get(event.get("routeKey"))
             if not entry:
                 raise NotFound("Route not found")
-            fn, roles, public = entry
+            fn, roles, public, allow_no_profile = entry
             if not public:
-                check_role(req.claims, roles)
+                check_role(req.resolve(allow_no_profile), roles)
             result = fn(req)
             status, body = result if isinstance(result, tuple) else (200, result)
             return respond(status, body)

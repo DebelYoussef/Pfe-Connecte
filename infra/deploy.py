@@ -1,7 +1,7 @@
 """Idempotent deploy. Safe to run twice.
 
   python infra/deploy.py                  # everything
-  python infra/deploy.py --only tables    # tables | buckets | lambdas | schedule | api
+  python infra/deploy.py --only tables    # tables | buckets | cognito | lambdas | schedule | api
   python infra/deploy.py --no-schedule    # everything except the optional EventBridge rule
 """
 import argparse
@@ -9,7 +9,6 @@ import io
 import json
 import os
 import pathlib
-import secrets
 import zipfile
 
 import boto3
@@ -20,7 +19,6 @@ import config as C
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 OUTPUTS = ROOT / "infra" / "outputs.json"
-SECRETS = ROOT / "infra" / "secrets.json"
 
 ACCOUNT = boto3.client("sts", region_name=C.REGION).get_caller_identity()["Account"]
 
@@ -37,14 +35,6 @@ def save_outputs(**values):
     data = load_outputs()
     data.update(values)
     OUTPUTS.write_text(json.dumps(data, indent=2))
-
-
-def jwt_secret():
-    if SECRETS.exists():
-        return json.loads(SECRETS.read_text())["jwtSecret"]
-    value = secrets.token_hex(32)
-    SECRETS.write_text(json.dumps({"jwtSecret": value}))
-    return value
 
 
 # ---------------------------------------------------------------- tables
@@ -97,12 +87,24 @@ def ensure_tables():
     waiter = ddb.get_waiter("table_exists")
     for logical in C.TABLES:
         waiter.wait(TableName=C.table_name(logical))
-    # TTL on notifications (optional attribute "ttl")
+    # TTL on the optional attribute "ttl": Notifications, and Reference (PENDING_SIGNUP only)
+    for logical in C.TTL_TABLES:
+        ensure_ttl(ddb, C.table_name(logical))
+
+
+def ensure_ttl(ddb, name):
+    """DynamoDB TTL on the attribute `ttl`. Idempotent, never fails the deploy."""
     try:
-        ddb.update_time_to_live(TableName=C.table_name("Notifications"),
+        status = ddb.describe_time_to_live(TableName=name).get("TimeToLiveDescription", {})
+        if status.get("TimeToLiveStatus") in ("ENABLED", "ENABLING") \
+                and status.get("AttributeName") == "ttl":
+            print(f"  = TTL on {name}.ttl")
+            return
+        ddb.update_time_to_live(TableName=name,
                                 TimeToLiveSpecification={"Enabled": True, "AttributeName": "ttl"})
+        print(f"  + TTL on {name}.ttl")
     except ClientError as err:
-        print(f"  ! TTL not set: {err.response['Error']['Message']}")
+        print(f"  ! TTL not set on {name}: {err.response['Error']['Message']}")
 
 
 # --------------------------------------------------------------- buckets
@@ -167,6 +169,253 @@ def ensure_previews_lifecycle(s3, bucket):
               f"Previews will stay in the bucket until they are deleted by hand.")
 
 
+# --------------------------------------------------------------- cognito
+_cognito = {}  # filled by ensure_cognito / lookup_cognito: poolId, clientId, hostedUiHost, googleEnabled
+
+
+def _paged(fn, key, **kwargs):
+    """Every item of a Cognito list call (NextToken pagination)."""
+    items, token = [], None
+    while True:
+        page = fn(**kwargs, **({"NextToken": token} if token else {}))
+        items += page.get(key, [])
+        token = page.get("NextToken")
+        if not token:
+            return items
+
+
+def find_user_pools(idp):
+    """Every user pool named C.COGNITO_POOL_NAME (Cognito allows duplicate names), oldest first."""
+    pools = [p for p in _paged(idp.list_user_pools, "UserPools", MaxResults=60)
+             if p["Name"] == C.COGNITO_POOL_NAME]
+    return sorted(pools, key=lambda p: p.get("CreationDate") or 0)
+
+
+def find_app_client(idp, pool_id):
+    return next((c for c in _paged(idp.list_user_pool_clients, "UserPoolClients",
+                                   UserPoolId=pool_id, MaxResults=60)
+                 if c["ClientName"] == C.COGNITO_CLIENT_NAME), None)
+
+
+def pool_settings():
+    """Mutable settings of the user pool (docs/schema.md section 14). Used to create it and to
+    detect drift: UpdateUserPool resets every setting it is not given, so all of them are sent."""
+    return {
+        "Policies": {"PasswordPolicy": {
+            "MinimumLength": 8, "RequireUppercase": False, "RequireLowercase": False,
+            "RequireNumbers": False, "RequireSymbols": False,
+            "TemporaryPasswordValidityDays": 7}},
+        "MfaConfiguration": "OFF",
+        "AutoVerifiedAttributes": ["email"],
+        "EmailConfiguration": {"EmailSendingAccount": "COGNITO_DEFAULT"},
+        # no password recovery by e-mail: there is no reset-password feature (admin_only is the
+        # closest setting Cognito offers to "off")
+        "AccountRecoverySetting": {"RecoveryMechanisms": [{"Priority": 1, "Name": "admin_only"}]},
+        "AdminCreateUserConfig": {"AllowAdminCreateUserOnly": False},
+        "VerificationMessageTemplate": {"DefaultEmailOption": "CONFIRM_WITH_CODE"},
+    }
+
+
+def pool_drift(pool):
+    """True when the live user pool differs from pool_settings()."""
+    want = pool_settings()
+    policy = (pool.get("Policies") or {}).get("PasswordPolicy", {})
+    return (
+        any(policy.get(k) != v for k, v in want["Policies"]["PasswordPolicy"].items()
+            if k != "TemporaryPasswordValidityDays")
+        or pool.get("MfaConfiguration", "OFF") != "OFF"
+        or sorted(pool.get("AutoVerifiedAttributes") or []) != ["email"]
+        or (pool.get("EmailConfiguration") or {}).get("EmailSendingAccount") != "COGNITO_DEFAULT"
+        or (pool.get("AccountRecoverySetting") or {}).get("RecoveryMechanisms")
+        != want["AccountRecoverySetting"]["RecoveryMechanisms"])
+
+
+def ensure_user_pool(idp):
+    pools = find_user_pools(idp)
+    if not pools:
+        res = idp.create_user_pool(
+            PoolName=C.COGNITO_POOL_NAME, UsernameAttributes=["email"],
+            UsernameConfiguration={"CaseSensitive": False},
+            Schema=[{"Name": "email", "Required": True, "Mutable": True}],  # standard attribute
+            **pool_settings())
+        print(f"  + user pool {C.COGNITO_POOL_NAME} ({res['UserPool']['Id']})")
+        return res["UserPool"]["Id"]
+    pool_id = pools[0]["Id"]
+    if len(pools) > 1:
+        print(f"  ! {len(pools)} user pools are named {C.COGNITO_POOL_NAME}: using the oldest "
+              f"({pool_id}); teardown deletes all of them")
+    live = idp.describe_user_pool(UserPoolId=pool_id)["UserPool"]
+    if pool_drift(live):
+        idp.update_user_pool(UserPoolId=pool_id, **pool_settings())
+        print(f"  ~ user pool {pool_id} (settings drift fixed)")
+    else:
+        print(f"  = user pool {pool_id}")
+    return pool_id
+
+
+def ensure_hosted_domain(idp, pool_id):
+    """The hosted UI domain. Returns its full host name, or None when it could not be created."""
+    prefix = C.hosted_ui_prefix(ACCOUNT)
+    host = C.hosted_ui_host(ACCOUNT)
+    try:
+        current = idp.describe_user_pool_domain(Domain=prefix).get("DomainDescription") or {}
+        if current.get("UserPoolId") == pool_id:
+            print(f"  = hosted UI domain {host}")
+            return host
+        if current.get("UserPoolId"):
+            print(f"  ! domain prefix {prefix} belongs to another user pool ({current['UserPoolId']}): "
+                  "no hosted UI (run teardown to remove the old pool)")
+            return None
+        idp.create_user_pool_domain(Domain=prefix, UserPoolId=pool_id)
+        print(f"  + hosted UI domain {host}")
+        return host
+    except (ClientError, BotoCoreError) as err:
+        reason = (f"{err.response['Error']['Code']}: {err.response['Error']['Message']}"
+                  if isinstance(err, ClientError) else str(err))
+        print(f"  ! hosted UI domain not created ({reason}); Google sign-in is unavailable, "
+              "password login still works.")
+        return None
+
+
+def ensure_google_provider(idp, pool_id, credentials=None):
+    """The Google identity provider, ONLY when infra/google.json exists. Returns True when it is
+    configured. The provider is updated at every run (Cognito never returns the secret)."""
+    credentials = credentials if credentials is not None else C.google_credentials()
+    if not credentials:
+        print(f"  - Google disabled (no {C.GOOGLE_FILE.name}: put client_id and client_secret in "
+              f"infra/{C.GOOGLE_FILE.name} to enable it)")
+        return False
+    details = {"client_id": credentials["client_id"], "client_secret": credentials["client_secret"],
+               "authorize_scopes": C.GOOGLE_SCOPES}
+    try:
+        try:
+            idp.describe_identity_provider(UserPoolId=pool_id, ProviderName=C.GOOGLE_PROVIDER)
+            idp.update_identity_provider(
+                UserPoolId=pool_id, ProviderName=C.GOOGLE_PROVIDER, ProviderDetails=details,
+                AttributeMapping=C.GOOGLE_ATTRIBUTES)
+            print("  = Google identity provider (updated)")
+        except idp.exceptions.ResourceNotFoundException:
+            idp.create_identity_provider(
+                UserPoolId=pool_id, ProviderName=C.GOOGLE_PROVIDER, ProviderType="Google",
+                ProviderDetails=details, AttributeMapping=C.GOOGLE_ATTRIBUTES)
+            print("  + Google identity provider")
+        return True
+    except (ClientError, BotoCoreError) as err:
+        reason = (f"{err.response['Error']['Code']}: {err.response['Error']['Message']}"
+                  if isinstance(err, ClientError) else str(err))
+        print(f"  ! Google identity provider not created ({reason}); Google sign-in is disabled.")
+        return False
+
+
+def app_client_settings(google):
+    callbacks, logouts, _ = C.app_urls()
+    return {
+        "ClientName": C.COGNITO_CLIENT_NAME,
+        "ExplicitAuthFlows": ["ALLOW_USER_PASSWORD_AUTH", "ALLOW_REFRESH_TOKEN_AUTH"],
+        "PreventUserExistenceErrors": "ENABLED",
+        "AllowedOAuthFlows": ["code"],
+        "AllowedOAuthScopes": ["openid", "email", "profile"],
+        "AllowedOAuthFlowsUserPoolClient": True,
+        "CallbackURLs": callbacks,
+        "LogoutURLs": logouts,
+        "SupportedIdentityProviders": ["COGNITO"] + ([C.GOOGLE_PROVIDER] if google else []),
+        "IdTokenValidity": 60, "AccessTokenValidity": 60, "RefreshTokenValidity": 30,
+        "TokenValidityUnits": {"IdToken": "minutes", "AccessToken": "minutes",
+                               "RefreshToken": "days"},
+        "EnableTokenRevocation": True,
+    }
+
+
+_LISTS = ("ExplicitAuthFlows", "AllowedOAuthFlows", "AllowedOAuthScopes", "CallbackURLs",
+          "LogoutURLs", "SupportedIdentityProviders")
+
+
+def client_drift(live, want):
+    for key, value in want.items():
+        current = live.get(key)
+        if key in _LISTS:
+            if sorted(current or []) != sorted(value):
+                return True
+        elif key == "TokenValidityUnits":
+            if any((current or {}).get(k) != v for k, v in value.items()):
+                return True
+        elif current != value:
+            return True
+    return False
+
+
+def ensure_app_client(idp, pool_id, google):
+    want = app_client_settings(google)
+    found = find_app_client(idp, pool_id)
+    if not found:
+        res = idp.create_user_pool_client(UserPoolId=pool_id, GenerateSecret=False, **want)
+        client_id = res["UserPoolClient"]["ClientId"]
+        print(f"  + app client {C.COGNITO_CLIENT_NAME} ({client_id})")
+        return client_id
+    client_id = found["ClientId"]
+    live = idp.describe_user_pool_client(UserPoolId=pool_id, ClientId=client_id)["UserPoolClient"]
+    if live.get("ClientSecret") or client_drift(live, want):
+        idp.update_user_pool_client(UserPoolId=pool_id, ClientId=client_id, **want)
+        print(f"  ~ app client {client_id} (settings drift fixed)")
+    else:
+        print(f"  = app client {client_id}")
+    return client_id
+
+
+def ensure_cognito():
+    """User pool, hosted UI domain, Google provider (only with infra/google.json) and app client.
+    Idempotent: every resource is found by name and updated when its settings drifted."""
+    print("Cognito")
+    idp = aws("cognito-idp")
+    pool_id = ensure_user_pool(idp)
+    host = ensure_hosted_domain(idp, pool_id)
+    google = ensure_google_provider(idp, pool_id) if host else False
+    if not host and C.google_credentials():
+        print("  ! infra/google.json is ignored: Google needs the hosted UI domain")
+    client_id = ensure_app_client(idp, pool_id, google)
+    _cognito.update(poolId=pool_id, clientId=client_id, hostedUiHost=host, googleEnabled=google)
+    save_outputs(cognito={
+        "userPoolId": pool_id, "clientId": client_id, "hostedUiDomain": host,
+        "googleEnabled": google,
+        "googleRedirectUri": C.google_redirect_uri(ACCOUNT)})
+    for warning in C.app_urls()[2]:
+        print(f"  ! {warning}")
+    return dict(_cognito)
+
+
+def lookup_cognito():
+    """Read-only: the pool and client ids of what ensure_cognito created (`--only lambdas` or `api`)."""
+    if _cognito:
+        return _cognito
+    idp = aws("cognito-idp")
+    pools = find_user_pools(idp)
+    client = find_app_client(idp, pools[0]["Id"]) if pools else None
+    if not pools or not client:
+        raise SystemExit("Cognito user pool or app client not found: run `python infra/deploy.py "
+                         "--only cognito` first.")
+    pool_id = pools[0]["Id"]
+    domain = idp.describe_user_pool_domain(Domain=C.hosted_ui_prefix(ACCOUNT)).get(
+        "DomainDescription") or {}
+    host = C.hosted_ui_host(ACCOUNT) if domain.get("UserPoolId") == pool_id else None
+    google = False
+    if host:
+        try:
+            idp.describe_identity_provider(UserPoolId=pool_id, ProviderName=C.GOOGLE_PROVIDER)
+            google = True
+        except idp.exceptions.ResourceNotFoundException:
+            pass
+    _cognito.update(poolId=pool_id, clientId=client["ClientId"], hostedUiHost=host,
+                    googleEnabled=google)
+    return _cognito
+
+
+def cognito_environment():
+    state = lookup_cognito()
+    return {"COGNITO_USER_POOL_ID": state["poolId"], "COGNITO_CLIENT_ID": state["clientId"],
+            "HOSTED_UI_DOMAIN": state["hostedUiHost"] or "",
+            "GOOGLE_ENABLED": "true" if state["googleEnabled"] else "false"}
+
+
 # --------------------------------------------------------------- lambdas
 _vendor_dir = None
 
@@ -199,15 +448,17 @@ def build_zip(lambda_dir, vendor=None):
 
 
 def lambda_env(lambda_dir=None):
-    env = {"JWT_SECRET": jwt_secret(), "ALLOWED_ORIGIN": "*",
+    cognito_env = cognito_environment()
+    env = {"ALLOWED_ORIGIN": "*",
            # the admin Lambda invokes it asynchronously after a change (schema.md 4.9.1)
-           "CONFIG_HEALTH_FUNCTION": C.function_name("config_health")}
+           "CONFIG_HEALTH_FUNCTION": C.function_name("config_health"),
+           # the base URL of the QR code of the final PDF and of the Google callback (schema.md 14)
+           "PUBLIC_APP_URL": C.public_app_url(),
+           **cognito_env}
     for logical in C.TABLES:
         env[f"TABLE_{logical.upper()}"] = C.table_name(logical)
     for logical in C.BUCKETS:
         env[f"BUCKET_{logical.upper()}"] = C.bucket_name(logical, ACCOUNT)
-    if lambda_dir in C.PDF_LAMBDAS:  # the base URL of the QR code of the final PDF
-        env["PUBLIC_APP_URL"] = C.public_app_url()
     return {"Variables": env}
 
 
@@ -321,6 +572,56 @@ def _all(fn, key, **kwargs):
             return items
 
 
+def ensure_authorizer(gw, api_id):
+    """The JWT authorizer of the Cognito user pool: identity source the Authorization header, issuer
+    the user pool, audience the app client (the ID token is the bearer token). Returns its id."""
+    state = lookup_cognito()
+    want = {
+        "Name": C.AUTHORIZER_NAME, "AuthorizerType": "JWT",
+        "IdentitySource": ["$request.header.Authorization"],
+        "JwtConfiguration": {
+            "Audience": [state["clientId"]],
+            "Issuer": f"https://cognito-idp.{C.REGION}.amazonaws.com/{state['poolId']}"},
+    }
+    found = next((a for a in _all(gw.get_authorizers, "Items", ApiId=api_id)
+                  if a["Name"] == C.AUTHORIZER_NAME), None)
+    if not found:
+        authorizer_id = gw.create_authorizer(ApiId=api_id, **want)["AuthorizerId"]
+        print(f"  + authorizer {C.AUTHORIZER_NAME}")
+        return authorizer_id
+    jwt = found.get("JwtConfiguration") or {}
+    if (found.get("AuthorizerType") != "JWT" or found.get("IdentitySource") != want["IdentitySource"]
+            or jwt.get("Issuer") != want["JwtConfiguration"]["Issuer"]
+            or sorted(jwt.get("Audience") or []) != want["JwtConfiguration"]["Audience"]):
+        gw.update_authorizer(ApiId=api_id, AuthorizerId=found["AuthorizerId"], **want)
+        print(f"  ~ authorizer {C.AUTHORIZER_NAME} (updated)")
+    else:
+        print(f"  = authorizer {C.AUTHORIZER_NAME}")
+    return found["AuthorizerId"]
+
+
+def ensure_route(gw, api_id, routes, route_key, integration_id, authorizer_id, fn):
+    """Create the route, or update it so that it matches: the JWT authorizer on every route except
+    C.PUBLIC_ROUTES. `routes` (route key -> route) is updated; a route is never created twice."""
+    public = route_key in C.PUBLIC_ROUTES
+    auth = {"AuthorizationType": "NONE"} if public else {
+        "AuthorizationType": "JWT", "AuthorizerId": authorizer_id}
+    target = f"integrations/{integration_id}"
+    existing = routes.get(route_key)
+    if existing is None:
+        created = gw.create_route(ApiId=api_id, RouteKey=route_key, Target=target, **auth)
+        routes[route_key] = created
+        print(f"  + {route_key} -> {fn}" + ("" if public else " (JWT)"))
+        return
+    drift = (existing.get("AuthorizationType", "NONE") != auth["AuthorizationType"]
+             or existing.get("Target") != target
+             or (not public and existing.get("AuthorizerId") != authorizer_id))
+    if drift:
+        gw.update_route(ApiId=api_id, RouteId=existing["RouteId"], Target=target, **auth)
+        existing.update(auth, Target=target)
+        print(f"  ~ {route_key} -> {fn}" + ("" if public else " (JWT)"))
+
+
 def ensure_api():
     print("API Gateway (HTTP API)")
     route_lambdas = {}
@@ -336,13 +637,17 @@ def ensure_api():
         raise ValueError(f"Duplicate API route keys in Lambda configuration: {details}")
 
     gw, lam = aws("apigatewayv2"), aws("lambda")
+    cors = {"AllowOrigins": ["*"], "AllowMethods": ["*"], "AllowHeaders": C.CORS_ALLOW_HEADERS}
     api = next((a for a in _all(gw.get_apis, "Items") if a["Name"] == C.API_NAME), None)
     if not api:
-        api = gw.create_api(Name=C.API_NAME, ProtocolType="HTTP", CorsConfiguration={
-            "AllowOrigins": ["*"], "AllowMethods": ["*"], "AllowHeaders": ["*"]})
+        api = gw.create_api(Name=C.API_NAME, ProtocolType="HTTP", CorsConfiguration=cors)
         print(f"  + {C.API_NAME}")
+    elif (api.get("CorsConfiguration") or {}).get("AllowHeaders") != cors["AllowHeaders"]:
+        gw.update_api(ApiId=api["ApiId"], CorsConfiguration=cors)
+        print("  ~ CORS: Authorization is now listed explicitly in AllowHeaders")
     api_id = api["ApiId"]
-    routes = {r["RouteKey"] for r in _all(gw.get_routes, "Items", ApiId=api_id)}
+    authorizer_id = ensure_authorizer(gw, api_id)
+    routes = {r["RouteKey"]: r for r in _all(gw.get_routes, "Items", ApiId=api_id)}
     integrations = {i["IntegrationUri"]: i["IntegrationId"]
                     for i in _all(gw.get_integrations, "Items", ApiId=api_id)}
     for lambda_dir, spec in C.LAMBDAS.items():
@@ -352,11 +657,7 @@ def ensure_api():
             ApiId=api_id, IntegrationType="AWS_PROXY", IntegrationUri=fn_arn,
             PayloadFormatVersion="2.0")["IntegrationId"]
         for route_key in spec["routes"]:
-            if route_key not in routes:
-                gw.create_route(ApiId=api_id, RouteKey=route_key,
-                                Target=f"integrations/{integration_id}")
-                routes.add(route_key)
-                print(f"  + {route_key} -> {fn}")
+            ensure_route(gw, api_id, routes, route_key, integration_id, authorizer_id, fn)
         try:
             lam.add_permission(
                 FunctionName=fn, StatementId=f"apigw-{api_id}",
@@ -459,9 +760,25 @@ def public_url_warning():
     return text
 
 
+def cognito_summary():
+    """Lines printed at the very end of a deploy: what to register in Google Cloud, whether Google is
+    on, and the plain-http warning."""
+    state = lookup_cognito()
+    lines = ["", "Cognito",
+             f"  User pool {state['poolId']}, app client {state['clientId']}",
+             f"  Hosted UI: {state['hostedUiHost'] or 'none'}",
+             "  Google OAuth redirect URI to register in Google Cloud (Authorized redirect URIs):",
+             f"    {C.google_redirect_uri(ACCOUNT)}",
+             f"  Google sign-in: {'ENABLED' if state['googleEnabled'] else 'disabled'}"
+             + ("" if state["googleEnabled"] else f" (create infra/{C.GOOGLE_FILE.name} with "
+                "client_id and client_secret, then deploy again)")]
+    lines += [f"  WARNING: {w}" for w in C.app_urls()[2]]
+    return "\n".join(lines)
+
+
 # ------------------------------------------------------------------ main
-STEPS = {"tables": ensure_tables, "buckets": ensure_buckets, "lambdas": ensure_lambdas,
-         "schedule": ensure_schedule, "api": ensure_api}
+STEPS = {"tables": ensure_tables, "buckets": ensure_buckets, "cognito": ensure_cognito,
+         "lambdas": ensure_lambdas, "schedule": ensure_schedule, "api": ensure_api}
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
@@ -479,3 +796,5 @@ if __name__ == "__main__":
     # Phase 3: SNS topic, EventBridge rules, S3 event notification go here.
     print("Done. Outputs in infra/outputs.json")
     print(public_url_warning())
+    if not args.only or args.only in ("cognito", "api"):
+        print(cognito_summary())

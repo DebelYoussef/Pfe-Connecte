@@ -1,39 +1,11 @@
 import json
-import time
 
 import pytest
 
 from common import auth, cv, response, users, validate
-from common.errors import BadRequest, Forbidden, Unauthorized
+from common.errors import BadRequest, Forbidden
 from common.response import Router
-
-
-@pytest.fixture(autouse=True)
-def secret(monkeypatch):
-    monkeypatch.setenv("JWT_SECRET", "test-secret")
-
-
-def test_token_roundtrip():
-    token = auth.sign_token({"sub": "u1", "role": "ETU"})
-    assert auth.verify_token(token)["sub"] == "u1"
-
-
-def test_token_expired():
-    with pytest.raises(Unauthorized):
-        auth.verify_token(auth.sign_token({"sub": "u1"}, ttl_seconds=-1))
-
-
-def test_token_tampered():
-    head, payload, sig = auth.sign_token({"sub": "u1", "role": "ETU"}).split(".")
-    forged = auth._b64e(json.dumps({"sub": "u1", "role": "ADM", "exp": time.time() + 99}).encode())
-    with pytest.raises(Unauthorized):
-        auth.verify_token(f"{head}.{forged}.{sig}")
-
-
-def test_password():
-    stored = auth.hash_password("Test1234!", iterations=1000)
-    assert auth.check_password("Test1234!", stored)
-    assert not auth.check_password("wrong", stored)
+from support import claims_event, ensure_profile, stack, token_for  # noqa: F401
 
 
 def test_role_check():
@@ -51,11 +23,11 @@ def test_validate():
 
 
 def _event(route, token=None):
-    headers = {"authorization": f"Bearer {token}"} if token else {}
-    return {"routeKey": route, "headers": headers, "requestContext": {"requestId": "r1"}}
+    return {"routeKey": route, "headers": {},
+            "requestContext": {"requestId": "r1", **claims_event(token)}}
 
 
-def test_router():
+def test_router(stack):
     router = Router()
 
     @router.route("GET /pub", public=True)
@@ -67,10 +39,12 @@ def test_router():
         return 201, {"user": req.user_id}
 
     assert router.handle(_event("GET /pub"), None)["statusCode"] == 200
-    assert router.handle(_event("GET /ent"), None)["statusCode"] == 401
-    student = auth.sign_token({"sub": "u1", "role": "ETU"})
+    assert router.handle(_event("GET /ent"), None)["statusCode"] == 401  # no claims: bypassed authorizer
+    student = token_for("u1", "ETU")
+    ensure_profile(student)
     assert router.handle(_event("GET /ent", student), None)["statusCode"] == 403
-    company = auth.sign_token({"sub": "c1", "role": "ENT"})
+    company = token_for("c1", "ENT")
+    ensure_profile(company)
     res = router.handle(_event("GET /ent", company), None)
     assert res["statusCode"] == 201 and json.loads(res["body"])["user"] == "c1"
     res = router.handle(_event("GET /nope"), None)
@@ -99,7 +73,7 @@ def test_router_returns_204_without_body():
 def test_public_user_is_an_allow_list_with_bio_links_and_cv():
     from decimal import Decimal
     item = {"userId": "s1", "email": "s@pfe.test", "role": "ETU", "firstName": "S", "lastName": "B",
-            "passwordHash": "x", "gsiAll": "ALL", "sansStageEtab": "ETAB1", "cvKey": "cvs/s1/cv.pdf",
+            "gsiAll": "ALL", "sansStageEtab": "ETAB1", "cvKey": "cvs/s1/cv.pdf",
             "skills": {"b", "a"}, "activeCount": Decimal(2), "bio": "Hi",
             "links": {"github": "https://github.com/x", "twitter": "https://x.com/y"},
             "cvFileName": "cv.pdf", "cvSize": Decimal(10), "cvUploadedAt": "2026-10-01T00:00:00Z"}
@@ -107,7 +81,7 @@ def test_public_user_is_an_allow_list_with_bio_links_and_cv():
     assert out["skills"] == ["a", "b"] and out["activeCount"] == 2
     assert out["bio"] == "Hi" and out["links"] == {"github": "https://github.com/x"}
     assert out["cv"] == {"fileName": "cv.pdf", "size": 10, "uploadedAt": "2026-10-01T00:00:00Z"}
-    assert not {"passwordHash", "gsiAll", "sansStageEtab", "cvKey", "cvFileName", "cvSize",
+    assert not {"gsiAll", "sansStageEtab", "cvKey", "cvFileName", "cvSize",
                 "cvUploadedAt"} & set(out)
     assert "cvs/" not in json.dumps(out)
 

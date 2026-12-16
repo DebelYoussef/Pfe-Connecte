@@ -6,8 +6,8 @@ from pathlib import Path
 from urllib.parse import quote
 
 os.environ.update({
-    "JWT_SECRET": "test-secret",
     "TABLE_NOTIFICATIONS": "pfe-connect-Notifications",
+    "TABLE_USERS": "pfe-connect-Users",
     "AWS_DEFAULT_REGION": "us-east-1",
     "AWS_ACCESS_KEY_ID": "testing",
     "AWS_SECRET_ACCESS_KEY": "testing",
@@ -21,8 +21,8 @@ from moto import mock_aws
 LAMBDAS = Path(__file__).resolve().parents[2] / "lambdas"
 sys.path.insert(0, str(LAMBDAS))
 
-from common import auth as authlib  # noqa: E402
 from common import db  # noqa: E402
+from support import claims_event, ensure_profile, token_for  # noqa: E402
 
 _spec = importlib.util.spec_from_file_location(
     "notifications_handler", LAMBDAS / "notifications" / "handler.py")
@@ -34,7 +34,7 @@ ALICE, BOB = "user-alice", "user-bob"
 
 
 def token(user_id, role="ETU"):
-    return authlib.sign_token({"sub": user_id, "role": role})
+    return token_for(user_id, role)
 
 
 def seed(res, user_id, n, prefix="n", **extra):
@@ -63,18 +63,24 @@ def aws():
             AttributeDefinitions=[{"AttributeName": "userId", "AttributeType": "S"},
                                   {"AttributeName": "sk", "AttributeType": "S"}],
             BillingMode="PAY_PER_REQUEST")
+        ddb.create_table(
+            TableName="pfe-connect-Users",
+            KeySchema=[{"AttributeName": "userId", "KeyType": "HASH"}],
+            AttributeDefinitions=[{"AttributeName": "userId", "AttributeType": "S"}],
+            BillingMode="PAY_PER_REQUEST")
         db._resource = None
         db._client = None
         yield boto3.resource("dynamodb", region_name="us-east-1")
 
 
 def call(route, tok=None, query=None, path=None):
+    ensure_profile(tok)
     event = {
         "routeKey": route,
-        "headers": {"authorization": f"Bearer {tok}"} if tok else {},
+        "headers": {},
         "queryStringParameters": query,
         "pathParameters": path,
-        "requestContext": {"requestId": "test-req"},
+        "requestContext": {"requestId": "test-req", **claims_event(tok)},
     }
     res = notif.handler(event, None)
     return res["statusCode"], json.loads(res["body"])

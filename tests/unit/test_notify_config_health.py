@@ -6,7 +6,6 @@ import time
 from pathlib import Path
 
 os.environ.update({
-    "JWT_SECRET": "test-secret",
     "TABLE_USERS": "pfe-connect-Users",
     "TABLE_REFERENCE": "pfe-connect-Reference",
     "TABLE_NOTIFICATIONS": "pfe-connect-Notifications",
@@ -298,8 +297,8 @@ def test_issue_kinds_are_notification_types():
 
 # --------------------------------------------------------------------- seed
 def test_seed_is_reproducible_and_every_user_has_gsi_all():
-    items, _ = seed.build("hash")
-    assert items == seed.build("hash")[0]
+    items, _ = seed.build()
+    assert items == seed.build()[0]
     assert items["Users"] and all(u["gsiAll"] == "ALL" for u in items["Users"])
     assert all("createdAt" in u for u in items["Users"])
     admins = [u for u in items["Users"] if u["role"] == "ADM"]
@@ -312,7 +311,7 @@ def test_seed_is_reproducible_and_every_user_has_gsi_all():
 
 
 def test_seeded_database_raises_exactly_the_two_demo_warnings(aws):
-    items, _ = seed.build("hash")
+    items, _ = seed.build()
     for logical in ("Users", "Reference"):
         with db.table(logical.lower()).batch_writer() as batch:
             for row in items[logical]:

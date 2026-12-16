@@ -10,7 +10,8 @@ from moto import mock_aws
 LAMBDAS = Path(__file__).resolve().parents[2] / "lambdas"
 sys.path.insert(0, str(LAMBDAS))
 
-from common import auth, db  # noqa: E402
+from common import db  # noqa: E402
+from support import claims_event, ensure_profile, token_for  # noqa: E402
 
 _spec = importlib.util.spec_from_file_location("offers_handler", LAMBDAS / "offers" / "handler.py")
 offers = importlib.util.module_from_spec(_spec)
@@ -33,7 +34,6 @@ def ddb(monkeypatch):
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "testing")
     monkeypatch.setenv("TABLE_OFFERS", "pfe-connect-Offers")
     monkeypatch.setenv("TABLE_USERS", "pfe-connect-Users")  # create reads the caller's companyName
-    monkeypatch.setenv("JWT_SECRET", "test-secret")
     db._resource = None
     db._client = None
     with mock_aws():
@@ -67,17 +67,19 @@ def ddb(monkeypatch):
 
 
 def tok(role, sub):
-    return auth.sign_token({"sub": sub, "role": role})
+    return token_for(sub, role)
 
 
-def call(route, token=None, body=None, path=None, query=None):
+def call(route, token=None, body=None, path=None, query=None, profile=True):
+    if profile:
+        ensure_profile(token)
     event = {
         "routeKey": route,
-        "headers": {"authorization": f"Bearer {token}"} if token else {},
+        "headers": {},
         "pathParameters": path,
         "queryStringParameters": query,
         "body": json.dumps(body) if body is not None else None,
-        "requestContext": {"requestId": "test-request"},
+        "requestContext": {"requestId": "test-request", **claims_event(token)},
     }
     res = offers.handler(event, None)
     return res["statusCode"], json.loads(res["body"])
@@ -251,9 +253,10 @@ def test_company_name_falls_back_to_full_name_then_email(ddb):
     assert make_offer(tok("ENT", "ent-4"))["companyName"] == "x@y.tn"
 
 
-def test_create_without_a_users_item_is_404(ddb):
-    status, body = call("POST /v1/offers", tok("ENT", "ghost"), OFFER)
-    assert status == 404 and ddb.scan()["Items"] == []
+def test_create_without_a_users_item_is_profile_required(ddb):
+    status, body = call("POST /v1/offers", tok("ENT", "ghost"), OFFER, profile=False)
+    assert status == 403 and body["error"]["code"] == "PROFILE_REQUIRED"
+    assert [i for i in ddb.scan()["Items"] if i["userId"] == "ghost"] == []
 
 
 def test_company_name_is_a_snapshot(ddb):
