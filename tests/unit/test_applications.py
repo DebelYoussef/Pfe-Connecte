@@ -11,9 +11,8 @@ from moto import mock_aws
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "lambdas"))
 
-from common import auth as authlib  # noqa: E402
 from common import db  # noqa: E402
-from support import (invoke, read_item, stack, store_application, store_offer,  # noqa: E402
+from support import (claims_event, ensure_profile, invoke, read_item, stack, token_for, store_application, store_offer,  # noqa: E402
                      store_student, store_user, table_of, walk_keys)
 
 TABLES = ("Users", "Offers", "Applications")
@@ -34,7 +33,6 @@ def env(monkeypatch):
     monkeypatch.setenv("AWS_DEFAULT_REGION", "us-east-1")
     monkeypatch.setenv("AWS_ACCESS_KEY_ID", "test")
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "test")
-    monkeypatch.setenv("JWT_SECRET", "unit-test-secret")
     for name in TABLES:
         monkeypatch.setenv(f"TABLE_{name.upper()}", f"pfe-connect-{name}")
     with mock_aws():
@@ -105,13 +103,14 @@ def stored_status(offer_id, student=STUDENT):
 
 
 def call(h, route, uid, role, path=None, body=None, query=None):
-    token = authlib.sign_token({"sub": uid, "role": role})
+    token = token_for(uid, role)
+    ensure_profile(token)
     event = {
         "routeKey": route,
-        "headers": {"Authorization": f"Bearer {token}"},
+        "headers": {},
         "pathParameters": path or {},
         "queryStringParameters": query,
-        "requestContext": {"requestId": "req-1"},
+        "requestContext": {"requestId": "req-1", **claims_event(token)},
     }
     if body is not None:
         event["body"] = json.dumps(body)
@@ -330,7 +329,7 @@ def test_apply_copies_the_snapshot_and_never_email_or_phone(stack):
     assert SNAPSHOT <= set(stored)
     dump = json.dumps(stored, default=str) + json.dumps(body)
     assert "sara@secret.tn" not in dump and "+2162" not in dump
-    assert not {"email", "phone", "passwordHash"} & set(stored)
+    assert not {"email", "phone", "authProvider"} & set(stored)
     assert read_item("users", userId="s1")["activeCount"] == 1  # same transaction
 
 
@@ -459,7 +458,7 @@ def test_cv_url_is_live_deleted_cv_is_404(stack):
 PROFILE = "GET /v1/applications/{offerId}/{studentId}/profile"
 ALLOWED_TOP = {"studentId", "firstName", "lastName", "etab", "institutionName", "department",
                "specialty", "gouvernorat", "skills", "bio", "links", "cv", "application"}
-FORBIDDEN = {"email", "passwordHash", "createdAt_user", "cvKey", "activeCount", "conventionId",
+FORBIDDEN = {"email", "authProvider", "createdAt_user", "cvKey", "activeCount", "conventionId",
              "phone", "gsiAll", "sansStageEtab", "role", "userId", "cvFileName", "cvSize",
              "cvUploadedAt", "stageEtab", "lastJournal", "expertise", "companyId", "offerId"}
 
@@ -508,7 +507,7 @@ def test_profile_never_leaks_forbidden_keys_or_values(stack):
     assert keys <= ALLOWED_TOP | {"status", "createdAt", "fileName", "size", "uploadedAt",
                                   "linkedin", "github", "portfolio"}
     dump = json.dumps(body)
-    for secret in (user["email"], user["passwordHash"], "+21620000000", "cvs/", "legacy.pdf",
+    for secret in (user["email"], user["authProvider"], "+21620000000", "cvs/", "legacy.pdf",
                    "conv-1", "twitter", "2026-09-01T00:00:00Z"):
         assert secret not in dump, secret
 

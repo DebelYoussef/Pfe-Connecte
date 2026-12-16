@@ -1,33 +1,44 @@
-"""auth Lambda: signup, login, /me (bio and links included), student CV lifecycle, teacher expertise.
+"""auth Lambda: Cognito identity (signup, confirm, resend-code, login, config, complete-profile), /me
+(bio and links included), student CV lifecycle, teacher expertise.
+
+Identity lives in Amazon Cognito (lambdas/common/cognito.py is the only module that talks to it). The
+Users item is keyed by the Cognito `sub`; role and etab never travel in a token. Passwords are never
+stored and never logged: they go to Cognito only.
 
 CV (docs/schema.md 12.1): one fixed object per student, cvs/{userId}/cv.pdf. `Users.cvUploadedAt`
 decides whether a student has a CV. The S3 key is never returned.
 """
+import base64
 import datetime
+import functools
+import json
 import os
 import re
+import time
 import unicodedata
 
 import boto3
 from boto3.dynamodb.conditions import Key
-from boto3.dynamodb.types import TypeSerializer
 from botocore.exceptions import ClientError
 
-from common import auth as authlib
+from common import cognito
 from common.cv import (CV_CONTENT_TYPE, CV_EXPIRES_IN, CV_MAX_BYTES, cv_bucket, cv_key,
                        presigned_cv_url, s3_client)
-from common.db import client, new_id, now_iso, table, table_name
+from common.db import now_iso, table
 from common.enums import ACTIVE_APPLICATION_STATUS
-from common.errors import BadRequest, Conflict, NotFound, Unauthorized
+from common.errors import (BadGateway, BadRequest, Conflict, Forbidden, NotFound, TooManyRequests,
+                           Unauthorized)
 from common.response import Router
-from common.users import LINK_KEYS, USER_FIELDS, cv_info, plain, public_user  # noqa: F401
+from common.users import (LINK_KEYS, USER_FIELDS, ProfileConflict, cv_info, plain,  # noqa: F401
+                          public_user, write_profile)
 from common.validate import as_enum, as_str, as_str_list, normalize
 
 router = Router()
 
 PUBLIC_ROLES = ("ETU", "ENT", "ENS")
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
-TOKEN_TTL = 3600
+PENDING_TTL_SECONDS = 24 * 3600
+CODE_RE = re.compile(r"^[0-9]{6}$")
 BIO_MAX = 500
 LINK_MAX = 200
 SKILLS_MAX = 10
@@ -39,6 +50,9 @@ SIGNUP_FIELDS = {
     "ENT": BASE_SIGNUP | {"companyName"},
     "ENS": BASE_SIGNUP | {"etab", "expertise"},
 }
+# complete-profile: the same bodies without email and password (the e-mail comes from the token)
+PROFILE_BODY_FIELDS = {role: fields - {"email", "password"} for role, fields in SIGNUP_FIELDS.items()}
+FORBIDDEN_SELF_ROLES = ("RESP", "ADM")
 EXTRAS = {"bio", "links"}
 PROFILE_FIELDS = {
     "ETU": {"firstName", "lastName", "department", "specialty", "skills", "gouvernorat"} | EXTRAS,
@@ -48,8 +62,6 @@ PROFILE_FIELDS = {
     "ADM": {"firstName", "lastName"} | EXTRAS,
 }
 RECOMMENDER_FIELDS = ("department", "specialty", "skills", "gouvernorat")
-# Never matches a real hash: login still burns one PBKDF2 run for unknown emails.
-DUMMY_HASH = f"pbkdf2_sha256${authlib.PBKDF2_ITERATIONS}${'00' * 16}${'00' * 32}"
 
 _URL_RE = re.compile(r"^(?P<scheme>[a-z][a-z0-9+.\-]*)://(?P<auth>[^/?#\s]*)(?P<rest>(?:[/?#]\S*)?)$",
                      re.IGNORECASE)
@@ -91,13 +103,6 @@ def _get_user(user_id):
     if not item:
         raise NotFound("User not found")
     return item
-
-
-def _issue_token(user):
-    claims = {"sub": user["userId"], "role": user["role"]}
-    if user.get("etab"):
-        claims["etab"] = user["etab"]
-    return authlib.sign_token(claims, TOKEN_TTL)
 
 
 class _LinksRace(Exception):
@@ -247,8 +252,168 @@ def _profile_extras(body):
     return bio, link_sets, link_removes
 
 
+# ------------------------------------------------------- validation errors (auth operations)
+def _fields_details(details):
+    """details.fields as an object { field: message } (the contract fixes it for password only),
+    next to the keys the validators already set (field, missing, unknown)."""
+    out = dict(details or {})
+    fields = {}
+    if isinstance(out.get("field"), str):
+        fields[out["field"]] = "invalid"
+    for name in out.get("missing") or []:
+        fields[name] = "required"
+    for name in out.get("unknown") or []:
+        fields[name] = "unknown field"
+    out["fields"] = fields
+    return out
+
+
+def _validation(fn):
+    """The shared validators raise BadRequest (BAD_REQUEST). The authentication operations answer
+    400 VALIDATION_ERROR with details.fields (docs/schema.md section 8)."""
+    @functools.wraps(fn)
+    def wrapper(req):
+        try:
+            return fn(req)
+        except BadRequest as err:
+            if err.code != "BAD_REQUEST":
+                raise
+            raise BadRequest(err.message, code="VALIDATION_ERROR",
+                             details=_fields_details(err.details)) from None
+    return wrapper
+
+
+def _api_error(err):
+    """Domain exception of the Cognito adapter -> ApiError for the cases every operation shares."""
+    if isinstance(err, cognito.TooManyRequests):
+        return TooManyRequests("Too many requests; try again later")
+    return BadGateway("Authentication service error")
+
+
+# ----------------------------------------------------------------- profile data
+def _profile_payload(body, role, email):
+    """The validated profile of a signup or complete-profile body, WITHOUT the password. It is the
+    `payload` of a PENDING_SIGNUP record: JSON types only (lists, no sets)."""
+    payload = {
+        "email": email,
+        "role": role,
+        "firstName": as_str(body, "firstName", 1, 100),
+        "lastName": as_str(body, "lastName", 1, 100),
+    }
+    if role in ("ETU", "ENS"):
+        etab = as_str(body, "etab", 1, 100)
+        known = table("reference").get_item(Key={"type": "ETAB", "id": etab}).get("Item")
+        if not known:
+            raise BadRequest("Unknown institution", details={"field": "etab"})
+        payload["etab"] = etab
+    if role == "ETU":
+        payload["department"] = as_str(body, "department", 1, 100)
+        payload["specialty"] = as_str(body, "specialty", 1, 100)
+        payload["gouvernorat"] = as_str(body, "gouvernorat", 1, 100)
+        skills = _normalized_list(body, "skills", required=False)
+        if skills:
+            payload["skills"] = skills
+    elif role == "ENT":
+        payload["companyName"] = as_str(body, "companyName", 1, 200)
+    else:
+        expertise = _normalized_list(body, "expertise", required=False)
+        if expertise:
+            payload["expertise"] = expertise
+    return payload
+
+
+def _user_item(payload, user_id, provider):
+    """The Users item (schema 4.1) of a validated profile payload."""
+    item = {
+        "userId": user_id,
+        "email": payload["email"],
+        "role": payload["role"],
+        "firstName": payload["firstName"],
+        "lastName": payload["lastName"],
+        "authProvider": provider,
+        "createdAt": now_iso(),
+        "gsiAll": "ALL",  # constant partition key of the allByCreatedAt index
+    }
+    for field in ("etab", "department", "specialty", "gouvernorat", "companyName"):
+        if payload.get(field):
+            item[field] = payload[field]
+    if payload.get("skills"):
+        item["skills"] = set(payload["skills"])
+    if payload.get("expertise"):
+        item["expertise"] = set(payload["expertise"])
+    if payload["role"] == "ETU":
+        item["activeCount"] = 0
+        item["sansStageEtab"] = item["etab"]  # sparse: no internship confirmed yet
+    return item
+
+
+# ------------------------------------------------------------- PENDING_SIGNUP records
+def _now():
+    return time.time()
+
+
+def _pending_raw(email):
+    return table("reference").get_item(
+        Key={"type": "PENDING_SIGNUP", "id": email}, ConsistentRead=True).get("Item")
+
+
+def _get_pending(email):
+    """The pending signup of this e-mail, or None. DynamoDB TTL deletes late: a record whose ttl is
+    in the past counts as absent."""
+    item = _pending_raw(email)
+    if item and int(item.get("ttl", 0)) <= _now():
+        return None
+    return item
+
+
+def _put_pending(email, payload):
+    table("reference").put_item(Item={
+        "type": "PENDING_SIGNUP", "id": email, "payload": payload, "role": payload["role"],
+        "createdAt": now_iso(), "ttl": int(_now()) + PENDING_TTL_SECONDS})
+
+
+def _rollback_pending(req, email, previous):
+    """Undo the put of this call: restore the record that was there, or delete ours."""
+    try:
+        if previous:
+            table("reference").put_item(Item=previous)
+        else:
+            table("reference").delete_item(Key={"type": "PENDING_SIGNUP", "id": email})
+    except Exception as exc:  # the TTL removes it in 24 hours anyway
+        req.log.error("pending_rollback_failed", error=str(exc))
+
+
+def _email_taken(email):
+    return table("reference").get_item(
+        Key={"type": "EMAIL", "id": email}, ConsistentRead=True).get("Item") is not None
+
+
+def _create_profile(item, pending_email):
+    """Users + EMAIL + delete of the pending record, in ONE transaction."""
+    write_profile(item, pending_email=pending_email)
+
+
 # ------------------------------------------------------------------- signup
+def _cognito_sign_up(email, password):
+    """SignUp; an e-mail that already exists in Cognito is replaced when its account is UNCONFIRMED
+    (the old code and password stop working), refused with EMAIL_TAKEN when it is confirmed."""
+    taken = Conflict("Email already registered", code="EMAIL_TAKEN")
+    try:
+        return cognito.sign_up(email, password)
+    except cognito.UserExists:
+        existing = cognito.admin_get_user(email)
+        if existing is not None and existing["status"] != "UNCONFIRMED":
+            raise taken from None
+        if existing is not None:
+            cognito.admin_delete_user(email)
+        try:
+            return cognito.sign_up(email, password)
+        except cognito.UserExists:
+            raise taken from None
+
+
 @router.route("POST /v1/auth/signup", public=True)
+@_validation
 def signup(req):
     body = req.json_body()
     role = as_enum(body.get("role"), "role", PUBLIC_ROLES)
@@ -256,93 +421,205 @@ def signup(req):
 
     email = _email(body)
     as_str(body, "password", 8, 128)
-    item = {
-        "userId": new_id(),
-        "email": email,
-        "passwordHash": authlib.hash_password(body["password"]),
-        "role": role,
-        "firstName": as_str(body, "firstName", 1, 100),
-        "lastName": as_str(body, "lastName", 1, 100),
-        "createdAt": now_iso(),
-        "gsiAll": "ALL",  # constant partition key of the allByCreatedAt index
-    }
+    password = body["password"]
+    payload = _profile_payload(body, role, email)
 
-    if role in ("ETU", "ENS"):
-        etab = as_str(body, "etab", 1, 100)
-        known = table("reference").get_item(Key={"type": "ETAB", "id": etab}).get("Item")
-        if not known:
-            raise BadRequest("Unknown institution", details={"field": "etab"})
-        item["etab"] = etab
+    if _email_taken(email):
+        raise Conflict("Email already registered", code="EMAIL_TAKEN")
 
-    if role == "ETU":
-        item["department"] = as_str(body, "department", 1, 100)
-        item["specialty"] = as_str(body, "specialty", 1, 100)
-        item["gouvernorat"] = as_str(body, "gouvernorat", 1, 100)
-        skills = _normalized_list(body, "skills", required=False)
-        if skills:
-            item["skills"] = set(skills)
-        item["activeCount"] = 0
-        item["sansStageEtab"] = item["etab"]  # sparse: no internship confirmed yet
-    elif role == "ENT":
-        item["companyName"] = as_str(body, "companyName", 1, 200)
-    else:
-        expertise = _normalized_list(body, "expertise", required=False)
-        if expertise:
-            item["expertise"] = set(expertise)
-
-    ser = TypeSerializer()
-
-    def to_dynamo(d):
-        return {k: ser.serialize(v) for k, v in d.items()}
-
+    previous = _pending_raw(email)
+    _put_pending(email, payload)
     try:
-        client().transact_write_items(TransactItems=[
-            {"Put": {
-                "TableName": table_name("users"),
-                "Item": to_dynamo(item),
-                "ConditionExpression": "attribute_not_exists(#uid)",
-                "ExpressionAttributeNames": {"#uid": "userId"},
-            }},
-            {"Put": {
-                "TableName": table_name("reference"),
-                "Item": to_dynamo({"type": "EMAIL", "id": email, "userId": item["userId"]}),
-                "ConditionExpression": "attribute_not_exists(#t)",
-                "ExpressionAttributeNames": {"#t": "type"},
-            }},
-        ])
-    except ClientError as err:
-        if err.response["Error"]["Code"] == "TransactionCanceledException":
-            raise Conflict("Email already registered", code="EMAIL_TAKEN")
+        delivery = _cognito_sign_up(email, password)
+    except cognito.InvalidPassword:
+        _rollback_pending(req, email, previous)
+        raise BadRequest("Password does not meet the password policy", code="VALIDATION_ERROR",
+                         details={"fields": {"password": "does not meet the password policy"}}) from None
+    except cognito.CognitoError as err:
+        _rollback_pending(req, email, previous)
+        raise _api_error(err) from None
+    except Exception:
+        _rollback_pending(req, email, previous)
         raise
 
-    req.log.info("signup", userId=item["userId"], role=role)
-    return 201, {"token": _issue_token(item), "user": public_user(item)}
+    req.log.info("signup_pending", role=role)
+    return 202, {"status": "CONFIRMATION_REQUIRED", "email": email,
+                 "codeDelivery": {"medium": "EMAIL", "destination": delivery["destination"]}}
+
+
+# ------------------------------------------------------------------ confirm
+@router.route("POST /v1/auth/confirm", public=True)
+@_validation
+def confirm(req):
+    body = req.json_body()
+    _reject_unknown(body, {"email", "code"})
+    email = _email(body)
+    code = body.get("code")
+    if not isinstance(code, str) or not CODE_RE.match(code):
+        raise BadRequest("code must be 6 digits", details={"field": "code"})
+
+    pending = _get_pending(email)
+    if not pending:
+        raise Conflict("Signup expired; start again", code="SIGNUP_EXPIRED")
+
+    try:
+        try:
+            cognito.confirm_sign_up(email, code)
+        except cognito.AlreadyConfirmed:
+            pass  # a retry after a failure between ConfirmSignUp and the transaction
+        account = cognito.admin_get_user(email)
+    except cognito.CodeMismatch:
+        raise BadRequest("Invalid confirmation code", code="INVALID_CODE") from None
+    except cognito.CodeExpired:
+        raise BadRequest("Confirmation code expired", code="CODE_EXPIRED") from None
+    except cognito.UserNotFound:
+        raise Conflict("Signup expired; start again", code="SIGNUP_EXPIRED") from None
+    except cognito.CognitoError as err:
+        raise _api_error(err) from None
+    if not account or not account.get("sub"):
+        req.log.error("confirm_no_sub")
+        raise BadGateway("Authentication service error")
+
+    item = _user_item(pending["payload"], account["sub"], "PASSWORD")
+    try:
+        _create_profile(item, pending_email=email)
+    except Exception as exc:
+        # Cognito already confirmed the account: the pending record stays, so a retry or the next
+        # login creates the profile (see login).
+        req.log.error("confirm_profile_failed", userId=account["sub"], error=str(exc))
+        raise BadGateway("Could not create the profile; try again") from None
+    req.log.info("signup_confirmed", userId=item["userId"], role=item["role"])
+    return {"status": "CONFIRMED"}
+
+
+# -------------------------------------------------------------- resend-code
+@router.route("POST /v1/auth/resend-code", public=True)
+@_validation
+def resend_code(req):
+    body = req.json_body()
+    _reject_unknown(body, {"email"})
+    email = _email(body)
+    answer = {"status": "SENT_IF_PENDING"}
+    if _get_pending(email):
+        try:
+            cognito.resend_code(email)
+        except cognito.TooManyRequests:
+            raise TooManyRequests("Too many requests; try again later") from None
+        except cognito.CognitoError as exc:
+            req.log.warn("resend_code_failed", error=str(exc))  # hidden from the client
+    return 202, answer
 
 
 # -------------------------------------------------------------------- login
+def _sub_of(id_token):
+    # The ID token comes straight from Cognito, over TLS, in the answer to OUR InitiateAuth call: it
+    # was not sent by a client, so decoding its payload WITHOUT verifying the signature is acceptable
+    # here. Tokens sent by clients are never decoded by this code: API Gateway validates them.
+    try:
+        payload = id_token.split(".")[1]
+        claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+        return claims["sub"]
+    except Exception:
+        raise BadGateway("Authentication service error") from None
+
+
 @router.route("POST /v1/auth/login", public=True)
+@_validation
 def login(req):
     body = req.json_body()
     _reject_unknown(body, {"email", "password"})
     email = _email(body)
     as_str(body, "password", 1, 128)
-    password = body["password"]
 
-    ref = table("reference").get_item(
-        Key={"type": "EMAIL", "id": email}, ConsistentRead=True).get("Item")
-    user = None
-    if ref:
-        user = table("users").get_item(
-            Key={"userId": ref["userId"]}, ConsistentRead=True).get("Item")
-    stored = user["passwordHash"] if user else DUMMY_HASH
-    if not authlib.check_password(password, stored) or not user:
-        raise Unauthorized("Invalid credentials")
-    return {"token": _issue_token(user), "user": public_user(user)}
+    try:
+        result = cognito.initiate_password_auth(email, body["password"])
+    except (cognito.BadCredentials, cognito.UserNotFound):
+        raise Unauthorized("Invalid credentials") from None
+    except cognito.UserNotConfirmed:
+        raise Forbidden("E-mail address not confirmed", code="EMAIL_NOT_CONFIRMED",
+                        details={"email": email}) from None
+    except cognito.TooManyRequests:
+        raise TooManyRequests("Too many attempts; try again later",
+                              code="TOO_MANY_ATTEMPTS") from None
+    except cognito.CognitoError:
+        raise BadGateway("Authentication service error") from None
+
+    sub = _sub_of(result["id_token"])
+    user = table("users").get_item(Key={"userId": sub}, ConsistentRead=True).get("Item")
+    if not user:
+        user = _self_heal(req, sub, email)
+    return {"token": result["id_token"], "expiresIn": result["expires_in"],
+            "user": public_user(user)}
+
+
+def _self_heal(req, sub, email):
+    """The account is confirmed in Cognito but has no profile (the process stopped between ConfirmSignUp
+    and the transaction): build it from the pending record, like confirm does."""
+    pending = _get_pending(email)
+    if not pending:
+        raise Forbidden("Complete your profile", code="PROFILE_REQUIRED")
+    item = _user_item(pending["payload"], sub, "PASSWORD")
+    try:
+        _create_profile(item, pending_email=email)
+    except Exception as exc:
+        req.log.error("login_self_heal_failed", userId=sub, error=str(exc))
+        raise BadGateway("Could not create the profile; try again") from None
+    req.log.info("login_self_heal", userId=sub, role=item["role"])
+    return item
+
+
+# ------------------------------------------------------------- auth config
+@router.route("GET /v1/auth/config", public=True)
+def auth_config(req):
+    host = os.environ.get("HOSTED_UI_DOMAIN") or None
+    region = os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION") or "us-east-1"
+    if host and "." not in host:  # a bare prefix
+        host = f"{host}.auth.{region}.amazoncognito.com"
+    return {
+        "region": region,
+        "clientId": os.environ.get("COGNITO_CLIENT_ID", ""),
+        "hostedUiDomain": host,
+        "googleEnabled": os.environ.get("GOOGLE_ENABLED", "").lower() in ("true", "1"),
+        "callbackPath": "/auth/callback",
+    }
+
+
+# --------------------------------------------------------- complete-profile
+@router.route("POST /v1/auth/complete-profile", allow_no_profile=True)
+@_validation
+def complete_profile(req):
+    body = req.json_body()
+    if body.get("role") in FORBIDDEN_SELF_ROLES:  # before any other validation
+        raise Forbidden("This role cannot be self-assigned", code="ROLE_NOT_ALLOWED")
+    if req.has_profile:
+        raise Conflict("Profile already exists", code="PROFILE_EXISTS")
+    claims = req.jwt
+    email = (claims.get("email") or "").strip().lower()
+    if not email or str(claims.get("email_verified", "")).lower() != "true":
+        raise Forbidden("E-mail address not verified", code="EMAIL_NOT_VERIFIED")
+
+    role = as_enum(body.get("role"), "role", PUBLIC_ROLES)
+    _reject_unknown(body, PROFILE_BODY_FIELDS[role])
+    item = _user_item(_profile_payload(body, role, email), req.user_id, "GOOGLE")
+    try:
+        write_profile(item)
+    except ProfileConflict as err:
+        if err.user and not err.email:
+            raise Conflict("Profile already exists", code="PROFILE_EXISTS") from None
+        raise Conflict("This e-mail already has an account: sign in with your password",
+                       code="EMAIL_TAKEN") from None
+    req.log.info("profile_completed", userId=item["userId"], role=role)
+    return 201, {"user": public_user(item)}
 
 
 # --------------------------------------------------------------------- /me
-@router.route("GET /v1/me")
+@router.route("GET /v1/me", allow_no_profile=True)
 def get_me(req):
+    if not req.has_profile:
+        jwt = req.jwt
+        raise Forbidden("Complete your profile", code="PROFILE_REQUIRED", details={
+            "email": jwt.get("email") or "", "firstName": jwt.get("given_name") or "",
+            "lastName": jwt.get("family_name") or ""})
     return public_user(_get_user(req.user_id))
 
 

@@ -6,8 +6,9 @@ import sys
 import boto3
 import pytest
 
-from support import C, INFRA, call, calls, ddb, load_handler, stack, token_for  # noqa: F401
-from common import auth as authlib
+from support import (C, INFRA, call, calls, ddb, fake_cognito, load_handler, make_id_token,  # noqa: F401
+                     stack, token_for)
+from common import cognito
 from common.config_health import run_config_health
 
 admin = load_handler("admin_handler", "admin")
@@ -24,7 +25,7 @@ def put_user(ddb, user_id, role, email=None, etab=None, created="2026-01-01T00:0
     from boto3.dynamodb.types import TypeSerializer
     ser = TypeSerializer()
     email = email or f"{user_id}@pfe.test"
-    item = {"userId": user_id, "email": email, "passwordHash": "pbkdf2_sha256$1$00$00",
+    item = {"userId": user_id, "email": email, "authProvider": "PASSWORD",
             "role": role, "createdAt": created, "gsiAll": "ALL", **extra}
     if etab:
         item["etab"] = etab
@@ -43,7 +44,7 @@ def put_ref(ddb, type_, id_, name, **extra):
 
 
 @pytest.fixture
-def world(ddb, calls):
+def world(ddb, calls, fake_cognito):
     """Two institutions with a RESP each, ETAB3 without RESP, two admins."""
     for etab, name in (("ETAB1", "Institut A"), ("ETAB2", "Institut B"), ("ETAB3", "Institut C")):
         put_ref(ddb, "ETAB", etab, name)
@@ -112,7 +113,7 @@ def test_list_no_filter_uses_all_by_created_at_newest_first(world, calls):
     ids = [u["userId"] for u in body["items"]]
     assert ids == ["etu-1", "ent-1", "ens-1", "resp-2", "resp-1", "adm-2", "adm-1"]
     assert ("pfe-connect-Users", "allByCreatedAt") in calls
-    assert all("passwordHash" not in u and "gsiAll" not in u and "sansStageEtab" not in u
+    assert all("authProvider" not in u and "gsiAll" not in u and "sansStageEtab" not in u
                for u in body["items"])
 
 
@@ -205,16 +206,20 @@ CREATE = {
 
 
 @pytest.mark.parametrize("role", list(CREATE))
-def test_create_user_per_role(world, capsys, role):
+def test_create_user_per_role(world, capsys, role, fake_cognito):
     payload = CREATE[role]
     status, user = a("POST /v1/admin/users", payload)
     assert status == 201, user
     assert user["role"] == role and user["email"] == payload["email"].lower()
-    assert PASSWORD not in json.dumps(user) and "passwordHash" not in user and "password" not in user
+    assert PASSWORD not in json.dumps(user) and "password" not in user
 
+    # the account lives in Cognito (confirmed, permanent password); our tables never hold a password
+    account = fake_cognito.users[payload["email"].lower()]
+    assert user["userId"] == account["sub"] and account["status"] == "CONFIRMED"
+    assert account["password"] == PASSWORD and account["verified"] is True
+    assert fake_cognito.emails_sent == []  # no e-mail for an admin-created account
     stored = stored_user(world, user["userId"])
-    assert stored["passwordHash"].startswith("pbkdf2_sha256$")
-    assert authlib.check_password(PASSWORD, stored["passwordHash"])
+    assert stored["authProvider"] == "PASSWORD" and "password" not in stored
     assert PASSWORD not in json.dumps(stored)
     assert stored["gsiAll"] == "ALL"
     assert ("etab" in stored) == (role in ("ETU", "ENS", "RESP"))
@@ -304,14 +309,14 @@ def test_create_resp_closes_the_institution_issue(world, calls):
     assert overview["institutionsWithoutResponsable"] == []
 
 
-def test_student_created_by_admin_can_log_in(world):
+def test_student_created_by_admin_can_log_in(world, fake_cognito):
     status, user = a("POST /v1/admin/users", STUDENT)
     assert status == 201
     status, body = call(auth_handler, "POST /v1/auth/login",
                         {"email": "NEW.student@example.tn", "password": PASSWORD})
     assert status == 200 and body["user"]["userId"] == user["userId"]
-    claims = authlib.verify_token(body["token"])
-    assert claims["role"] == "ETU" and claims["etab"] == "ETAB1"
+    assert body["token"] == make_id_token(user["userId"], "new.student@example.tn")
+    assert body["user"]["role"] == "ETU" and body["user"]["etab"] == "ETAB1"
     assert call(auth_handler, "POST /v1/auth/login",
                 {"email": STUDENT["email"], "password": "wrong-password"})[0] == 401
 
@@ -322,12 +327,12 @@ def patch_user(user_id, body, token=ADMIN_TOKEN):
 
 
 def test_patch_whitelist_and_404(world):
-    for body in ({"email": "x@y.tn"}, {"passwordHash": "x"}, {"userId": "z"}, {"skills": ["a"]},
+    for body in ({"email": "x@y.tn"}, {"authProvider": "GOOGLE"}, {"userId": "z"}, {"skills": ["a"]},
                  {"gsiAll": "X"}, {}):
         assert patch_user("ens-1", body)[0] == 400
     assert patch_user("ghost", {"firstName": "A"})[0] == 404
     status, user = patch_user("ens-1", {"firstName": " Omar ", "lastName": "J"})
-    assert status == 200 and user["firstName"] == "Omar" and "passwordHash" not in user
+    assert status == 200 and user["firstName"] == "Omar" and "authProvider" not in user
 
 
 def test_cannot_change_own_role(world):
@@ -518,7 +523,7 @@ def test_specialties(world):
 # ---------------------------------------------------------------- overview
 @pytest.fixture
 def seeded(ddb, calls):
-    items, _ = seed.build(authlib.hash_password("x", iterations=1))
+    items, _ = seed.build()
     res = boto3.resource("dynamodb", region_name="us-east-1")
     for logical in ("Users", "Reference"):
         with res.Table(C.table_name(logical)).batch_writer() as batch:
@@ -527,7 +532,7 @@ def seeded(ddb, calls):
     return items
 
 
-def test_overview_with_seed_data(seeded, ddb, calls):
+def test_overview_with_seed_data(seeded, ddb, calls, fake_cognito):
     login = [u for u in seeded["Users"] if u["role"] == "ADM"][0]
     token = token_for(login["userId"], "ADM")
     # Before the first check there is nothing to list: the lists come from ISSUE items.

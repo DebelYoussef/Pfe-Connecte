@@ -78,7 +78,6 @@ def test_documents_bucket_cors_allows_post_and_get(stack):
 
 
 # ---------------------------------------------------------------------- seed
-FAST_HASH = "pbkdf2_sha256$1$00$00"
 
 
 def seed_module():
@@ -86,7 +85,7 @@ def seed_module():
 
 
 def test_seed_sets_work_mode_company_name_bio_and_links():
-    items, accounts = seed_module().build(FAST_HASH)
+    items, accounts = seed_module().build()
     users = {u["userId"]: u for u in items["Users"]}
     offers = items["Offers"]
     assert {o["workMode"] for o in offers} == {"ONSITE", "HYBRID", "REMOTE"}
@@ -105,7 +104,7 @@ def test_seed_sets_work_mode_company_name_bio_and_links():
 
 
 def test_seed_writes_no_cv_attribute_and_every_user_has_gsi_all():
-    items, _ = seed_module().build(FAST_HASH)
+    items, _ = seed_module().build()
     for user in items["Users"]:
         assert user["gsiAll"] == "ALL"
         assert not {"cvKey", "cvFileName", "cvSize", "cvUploadedAt"} & set(user)
@@ -116,7 +115,7 @@ def test_seed_writes_no_cv_attribute_and_every_user_has_gsi_all():
 
 def test_seed_writes_into_the_deployed_tables_twice_without_duplicates(stack):
     seed = seed_module()
-    items, _ = seed.build(FAST_HASH)
+    items, _ = seed.build()
     ddb = boto3.resource("dynamodb")
     for _ in range(2):  # idempotent: same ids, put_item overwrites
         for table_name, rows in items.items():
@@ -137,7 +136,7 @@ def test_seed_writes_into_the_deployed_tables_twice_without_duplicates(stack):
 def test_seed_writes_the_structured_template_and_settings_for_every_institution(stack):
     from common import convention_doc
     seed = seed_module()
-    items, _ = seed.build(FAST_HASH)
+    items, _ = seed.build()
     ref = items["Reference"]
     etabs = {r["id"] for r in ref if r["type"] == "ETAB"}
     assert etabs == {"ETAB1", "ETAB2", "ETAB3"}

@@ -6,6 +6,7 @@ indexes and CORS rules under test are the ones that get deployed; `ddb` (low-lev
 module imports what it needs explicitly, fixtures included:
 `from support import stack, invoke, call, token_for, ddb, calls`.
 """
+import base64
 import importlib
 import importlib.util
 import json
@@ -13,6 +14,7 @@ import os
 import pathlib
 import re
 import sys
+import uuid
 
 import pytest
 
@@ -27,14 +29,13 @@ os.environ.setdefault("AWS_REGION", "us-east-1")
 os.environ.setdefault("AWS_ACCESS_KEY_ID", "testing")
 os.environ.setdefault("AWS_SECRET_ACCESS_KEY", "testing")
 os.environ.setdefault("AWS_SESSION_TOKEN", "testing")
-os.environ.setdefault("JWT_SECRET", "test-secret")  # module-level tokens are signed at import
 
 import boto3  # noqa: E402
 from moto import mock_aws  # noqa: E402
 
 import config as C  # noqa: E402  (infra/config.py)
 from common import auth as authlib  # noqa: E402
-from common import db  # noqa: E402
+from common import cognito, db  # noqa: E402
 
 PDF_BYTES = b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n"
 _MODULES = {}
@@ -59,7 +60,6 @@ def handler_module(name):
 @pytest.fixture
 def stack(monkeypatch, tmp_path):
     """Every table and index of infra/config.py plus the buckets, all created by infra/deploy.py."""
-    monkeypatch.setenv("JWT_SECRET", "test-secret")
     monkeypatch.setenv("ALLOWED_ORIGIN", "*")
     monkeypatch.delenv("CV_BUCKET", raising=False)
     monkeypatch.delenv("RECOMMENDER_FUNCTION", raising=False)
@@ -101,22 +101,71 @@ def calls(monkeypatch):
     return recorded
 
 
-# ------------------------------------------------------------------ requests
-def token_for(user_id, role, etab=None):
-    claims = {"sub": user_id, "role": role}
-    if etab:
-        claims["etab"] = etab
-    return authlib.sign_token(claims)
+# ------------------------------------------------------------------ identity
+@pytest.fixture(autouse=True)
+def clean_profile_cache():
+    """The Users lookup is cached per container (about 60 s): never across tests. Autouse, enabled
+    for the whole suite by the one-line import in conftest.py."""
+    authlib.clear_profile_cache()
+    yield
+    authlib.clear_profile_cache()
 
 
-def call(module, route_key, body=None, token=None, query=None, path=None, ip=None):
-    """Call a handler like API Gateway does. Returns (status, json or None for an empty body)."""
+class Token:
+    """What API Gateway's JWT authorizer hands to the Lambda: the claims of a Cognito ID token.
+    `role` and `etab` are NOT claims: they describe the Users item that `call` makes sure exists."""
+
+    def __init__(self, sub, role=None, etab=None, email=None, given_name="First",
+                 family_name="Last", email_verified="true", extra=None):
+        self.sub, self.role, self.etab = sub, role, etab
+        self.email = email if email is not None else f"{sub}@pfe.test"
+        self.claims = {"sub": sub, "email": self.email, "email_verified": email_verified,
+                       "given_name": given_name, "family_name": family_name,
+                       "token_use": "id", "aud": "client-id", **(extra or {})}
+        for key in [k for k, v in self.claims.items() if v is None]:
+            del self.claims[key]  # an absent claim
+
+
+def token_for(user_id, role=None, etab=None, **claims):
+    return Token(user_id, role, etab, **claims)
+
+
+def claims_event(token):
+    """requestContext.authorizer.jwt.claims, as API Gateway HTTP APIs write it."""
+    if token is None:
+        return {}
+    return {"authorizer": {"jwt": {"claims": dict(token.claims), "scopes": None}}}
+
+
+def ensure_profile(token):
+    """The Users item behind a token, when the test did not create it. Returns True when it wrote one."""
+    if token is None or token.role is None:
+        return False
+    users = db.table("users")
+    if users.get_item(Key={"userId": token.sub}).get("Item"):
+        return False
+    item = {"userId": token.sub, "email": token.email, "role": token.role, "firstName": "First",
+            "lastName": "Last", "createdAt": "2026-09-01T00:00:00Z", "gsiAll": "ALL",
+            "authProvider": "PASSWORD"}
+    if token.etab:
+        item["etab"] = token.etab
+    users.put_item(Item=item)
+    return True
+
+
+def call(module, route_key, body=None, token=None, query=None, path=None, ip=None, profile=True):
+    """Call a handler like API Gateway does. Returns (status, json or None for an empty body).
+
+    `token` is a Token (see token_for). With profile=True the matching Users item is created when the
+    test did not store it; profile=False leaves the table alone (PROFILE_REQUIRED tests)."""
+    if profile:
+        ensure_profile(token)
     event = {
         "routeKey": route_key,
-        "headers": {"authorization": f"Bearer {token}"} if token else {},
+        "headers": {"authorization": "Bearer <validated by API Gateway>"} if token else {},
         "pathParameters": path,
         "queryStringParameters": query or None,
-        "requestContext": {"requestId": "r1", "http": {"sourceIp": ip}},
+        "requestContext": {"requestId": "r1", "http": {"sourceIp": ip}, **claims_event(token)},
         "body": json.dumps(body) if body is not None else None,
     }
     res = module.handler(event, None)
@@ -125,9 +174,126 @@ def call(module, route_key, body=None, token=None, query=None, path=None, ip=Non
 
 
 def invoke(module, route_key, user=None, body=None, path=None, query=None):
-    """`call` for a (userId, role) tuple instead of a token."""
+    """`call` for a (userId, role[, etab]) tuple instead of a token."""
     token = token_for(*user) if user else None
     return call(module, route_key, body, token, query, path or {})
+
+
+# ------------------------------------------------------------------ fake Cognito
+class FakeCognito:
+    """In-memory Cognito with the interface of common.cognito.CognitoAdapter.
+
+    Users: email -> {"sub", "password", "status", "verified", "code"}. Failure injection:
+    `fail["sign_up"] = cognito.TooManyRequests()` raises that exception once on the next call of that
+    operation (`fail_always` keeps it). `calls` records (operation, email) in order.
+    """
+
+    CODE = "123456"
+
+    def __init__(self):
+        self.users, self.calls, self.fail, self.fail_always = {}, [], {}, set()
+        self.emails_sent = []
+        self.wrong_attempts = {}
+        self.lock_after = None  # number of wrong passwords before the account is locked
+
+    def _enter(self, operation, email=None):
+        self.calls.append((operation, email))
+        error = self.fail.get(operation)
+        if error is not None:
+            if operation not in self.fail_always:
+                del self.fail[operation]
+            raise error
+
+    def add_user(self, email, password="Test1234!", status="CONFIRMED", sub=None):
+        sub = sub or str(uuid.uuid4())
+        self.users[email] = {"sub": sub, "password": password, "status": status,
+                             "verified": status == "CONFIRMED", "code": self.CODE}
+        return sub
+
+    # ------------------------------------------------------------- adapter interface
+    def sign_up(self, email, password):
+        self._enter("sign_up", email)
+        if email in self.users:
+            raise cognito.UserExists(email)
+        if len(password) < 8:
+            raise cognito.InvalidPassword("too short")
+        self.add_user(email, password, status="UNCONFIRMED")
+        self.emails_sent.append((email, self.CODE))
+        return {"destination": cognito.mask_email(email), "medium": "EMAIL"}
+
+    def confirm_sign_up(self, email, code):
+        self._enter("confirm_sign_up", email)
+        user = self.users.get(email)
+        if not user:
+            raise cognito.UserNotFound(email)
+        if user["status"] == "CONFIRMED":
+            raise cognito.AlreadyConfirmed(email)
+        if code == "000000":
+            raise cognito.CodeExpired()
+        if code != user["code"]:
+            raise cognito.CodeMismatch()
+        user["status"], user["verified"] = "CONFIRMED", True
+
+    def resend_code(self, email):
+        self._enter("resend_code", email)
+        user = self.users.get(email)
+        if not user:
+            raise cognito.UserNotFound(email)
+        if user["status"] == "CONFIRMED":
+            raise cognito.Upstream("already confirmed")
+        self.emails_sent.append((email, user["code"]))
+
+    def initiate_password_auth(self, email, password):
+        self._enter("initiate_password_auth", email)
+        user = self.users.get(email)
+        if not user:
+            raise cognito.UserNotFound(email)
+        if self.lock_after is not None and self.wrong_attempts.get(email, 0) >= self.lock_after:
+            raise cognito.AttemptsExceeded()
+        if user["password"] != password:
+            self.wrong_attempts[email] = self.wrong_attempts.get(email, 0) + 1
+            raise cognito.BadCredentials()
+        if user["status"] == "UNCONFIRMED":
+            raise cognito.UserNotConfirmed(email)
+        if user["status"] != "CONFIRMED":
+            raise cognito.BadCredentials()  # a challenge such as NEW_PASSWORD_REQUIRED
+        return {"id_token": make_id_token(user["sub"], email), "expires_in": 3600}
+
+    def admin_get_user(self, email):
+        self._enter("admin_get_user", email)
+        user = self.users.get(email)
+        if not user:
+            return None
+        return {"sub": user["sub"], "status": user["status"], "email": email,
+                "email_verified": user["verified"]}
+
+    def admin_delete_user(self, email):
+        self._enter("admin_delete_user", email)
+        self.users.pop(email, None)
+
+    def admin_create_confirmed_user(self, email, password):
+        self._enter("admin_create_confirmed_user", email)
+        if email in self.users:
+            raise cognito.UserExists(email)
+        return self.add_user(email, password)
+
+
+def make_id_token(sub, email):
+    """An unsigned stand-in for the ID token Cognito returns (the code only reads its payload)."""
+    def part(obj):
+        return base64.urlsafe_b64encode(json.dumps(obj).encode()).rstrip(b"=").decode()
+    return f"{part({'alg': 'none'})}.{part({'sub': sub, 'email': email, 'token_use': 'id'})}.sig"
+
+
+@pytest.fixture
+def fake_cognito(monkeypatch):
+    """A FakeCognito installed as the adapter backend, with the environment the Lambdas read."""
+    fake = FakeCognito()
+    previous = cognito.use_backend(fake)
+    monkeypatch.setenv("COGNITO_USER_POOL_ID", "us-east-1_TEST")
+    monkeypatch.setenv("COGNITO_CLIENT_ID", "client-id")
+    yield fake
+    cognito.use_backend(previous)
 
 
 # ---------------------------------------------------------------------- data
@@ -136,7 +302,7 @@ def table_of(logical):
 
 
 def store_user(user_id, role, **attrs):
-    item = {"userId": user_id, "email": f"{user_id}@pfe.test", "passwordHash": "pbkdf2_sha256$1$00$00",
+    item = {"userId": user_id, "email": f"{user_id}@pfe.test", "authProvider": "PASSWORD",
             "role": role, "firstName": "First", "lastName": "Last",
             "createdAt": "2026-09-01T00:00:00Z", "gsiAll": "ALL", **attrs}
     table_of("users").put_item(Item=item)

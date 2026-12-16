@@ -22,11 +22,11 @@ import boto3
 from boto3.dynamodb.conditions import Key
 from botocore.exceptions import ClientError
 
-from common import auth as authlib
+from common import cognito
 from common.config_health import list_open_issues, run_config_health
-from common.db import new_id, now_iso, table
+from common.db import now_iso, table
 from common.enums import ROLES
-from common.errors import BadRequest, Conflict, Forbidden, NotFound
+from common.errors import BadGateway, BadRequest, Conflict, Forbidden, NotFound, TooManyRequests
 from common.notify import notify_admins
 from common.response import Router
 from common.users import create_user_item, public_user
@@ -291,6 +291,21 @@ def list_users(req):
     return _page(table("users"), fingerprint, kwargs, limit, cursor, public_user)
 
 
+def _create_cognito_user(email, password):
+    """The Cognito account (verified e-mail, permanent password, no e-mail sent). Returns the sub."""
+    try:
+        return cognito.admin_create_confirmed_user(email, password)
+    except cognito.UserExists:
+        raise Conflict("Email already registered", code="EMAIL_TAKEN") from None
+    except cognito.InvalidPassword:
+        raise BadRequest("Password does not meet the password policy", code="VALIDATION_ERROR",
+                         details={"fields": {"password": "does not meet the password policy"}}) from None
+    except cognito.TooManyRequests:
+        raise TooManyRequests("Too many requests; try again later") from None
+    except cognito.CognitoError:
+        raise BadGateway("Authentication service error") from None
+
+
 @router.route("POST /v1/admin/users", roles=ADM)
 def create_user(req):
     body = req.json_body()
@@ -299,11 +314,11 @@ def create_user(req):
 
     email = _email(body.get("email"))
     as_str(body, "password", 8, 128)
+    password = body["password"]  # goes to Cognito only: never stored, never logged
     item = {
-        "userId": new_id(),
         "email": email,
-        "passwordHash": authlib.hash_password(body["password"]),  # the password is never kept
         "role": role,
+        "authProvider": "PASSWORD",
         "createdAt": now_iso(),
         "gsiAll": "ALL",  # constant partition key of the allByCreatedAt index
     }
@@ -337,7 +352,16 @@ def create_user(req):
         if expertise:
             item["expertise"] = set(expertise)
 
-    create_user_item(item)
+    item["userId"] = _create_cognito_user(email, password)
+    try:
+        create_user_item(item)
+    except Exception:
+        # compensation: no Cognito account without a profile (the e-mail would be stuck)
+        try:
+            cognito.admin_delete_user(email)
+        except cognito.CognitoError as exc:
+            req.log.error("admin_create_user_compensation_failed", error=str(exc))
+        raise
     req.log.info("admin_create_user", userId=item["userId"], role=role, by=req.user_id)
 
     if role == "ADM":
