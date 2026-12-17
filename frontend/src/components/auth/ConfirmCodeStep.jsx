@@ -6,7 +6,6 @@ import ErrorBanner from "../ErrorBanner";
 export default function ConfirmCodeStep({
   email,
   destination,
-  password,
   onConfirmed,
   onBack,
 }) {
@@ -140,7 +139,6 @@ export default function ConfirmCodeStep({
         {countdown > 0 ? `Renvoyer le code (${countdown}s)` : resending ? "Envoi…" : "Renvoyer le code"}
       </button>
       <button className="text-button" type="button" onClick={onBack}>Modifier l’adresse e-mail</button>
-      {password === undefined && <span hidden />}
     </div>
   );
 }

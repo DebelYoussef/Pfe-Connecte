@@ -93,7 +93,6 @@ export default function AuthCallback() {
       } finally {
         sessionStorage.removeItem("google_pkce_verifier");
         sessionStorage.removeItem("google_pkce_state");
-        sessionStorage.removeItem("google_pkce_exchange");
       }
     }
     void exchange();

@@ -14,11 +14,10 @@ import ThemeToggle from "./ThemeToggle";
 import ErrorBanner from "./ErrorBanner";
 import ConfirmCodeStep from "./auth/ConfirmCodeStep";
 import RoleFields from "./auth/RoleFields";
-import Tooltip from "./ui/Tooltip";
 import { api } from "../api";
 import { saveSession, homeFor } from "../auth";
 import useAuthConfig, { googleAvailable } from "../hooks/useAuthConfig";
-import { createCodeChallenge, createCodeVerifier, randomState } from "../lib/pkce";
+import { startGoogleLogin as beginGoogleLogin } from "../lib/pkce";
 
 const roles = [
   ["ETU", "Étudiant", GraduationCap],
@@ -191,23 +190,7 @@ export default function Signup() {
   async function startGoogleLogin() {
     if (!google.ok || configLoading) return;
     try {
-      const verifier = createCodeVerifier();
-      const challenge = await createCodeChallenge(verifier);
-      const state = randomState();
-      sessionStorage.setItem("google_pkce_verifier", verifier);
-      sessionStorage.setItem("google_pkce_state", state);
-      const redirectUri = `${window.location.origin}${config.callbackPath}`;
-      const params = new URLSearchParams({
-        client_id: config.clientId,
-        response_type: "code",
-        scope: "openid email profile",
-        redirect_uri: redirectUri,
-        identity_provider: "Google",
-        code_challenge: challenge,
-        code_challenge_method: "S256",
-        state,
-      });
-      window.location.assign(`https://${config.hostedUiDomain}/oauth2/authorize?${params}`);
+      await beginGoogleLogin(config);
     } catch (googleError) {
       setBanner({ title: "Connexion Google impossible", message: googleError.message });
     }
@@ -236,9 +219,20 @@ export default function Signup() {
           <Brand />
           <div className="welcome-copy">
             <p className="eyebrow">Construisez votre avenir</p>
-            <h1>{step === 1 ? "Rejoignez PFE Connect" : "Confirmez votre adresse e-mail"}</h1>
+            <h1>Rejoignez PFE Connect</h1>
             <p>Un seul espace pour votre stage de fin d’études.</p>
           </div>
+          <div className="signup-steps">
+            <div className="signup-step"><span>1</span><p>Postulez aux offres</p></div>
+            <div className="signup-step"><span>2</span><p>Signez votre convention en ligne</p></div>
+            <div className="signup-step"><span>3</span><p>Suivez votre stage et déposez votre rapport</p></div>
+          </div>
+          <p className="signup-prompt">
+            Déjà un compte ? <Link to="/login">Se connecter</Link>
+            <Link className="arrow-link" to="/login" aria-label="Se connecter">
+              <MoveUpRight size={17} />
+            </Link>
+          </p>
         </div>
       </section>
       <section className="form-panel">
@@ -301,11 +295,9 @@ export default function Signup() {
                 </button>
                 <div className="social-divider"><span>ou</span></div>
                 {!configLoading && (
-                  <Tooltip content={google.ok ? "Continuer avec Google" : google.reason}>
-                    <button className="google-button" type="button" disabled={!google.ok} onClick={() => void startGoogleLogin()}>
-                      <GoogleIcon />Continuer avec Google
-                    </button>
-                  </Tooltip>
+                  <button className="google-button" type="button" disabled={!google.ok} title={!google.ok ? google.reason : undefined} onClick={() => void startGoogleLogin()}>
+                    <GoogleIcon />Continuer avec Google
+                  </button>
                 )}
               </form>
             </>
@@ -318,7 +310,6 @@ export default function Signup() {
               <ConfirmCodeStep
                 email={form.email}
                 destination={destination}
-                password={form.password}
                 onConfirmed={confirmedLogin}
                 onBack={() => setStep(1)}
               />

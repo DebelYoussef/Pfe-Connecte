@@ -4,11 +4,10 @@ import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import ThemeToggle from "./ThemeToggle";
 import ErrorBanner from "./ErrorBanner";
 import ConfirmCodeStep from "./auth/ConfirmCodeStep";
-import Tooltip from "./ui/Tooltip";
 import { api } from "../api";
 import { saveSession, homeFor } from "../auth";
 import useAuthConfig, { googleAvailable } from "../hooks/useAuthConfig";
-import { createCodeChallenge, createCodeVerifier, randomState } from "../lib/pkce";
+import { startGoogleLogin as beginGoogleLogin } from "../lib/pkce";
 
 function Brand() {
   return (
@@ -96,9 +95,11 @@ export default function Login() {
       });
       saveSession({ token: result.token, user: result.user });
       setPassword("");
+      setConfirmation(null);
       navigate(homeFor(result.user.role), { replace: true });
     } catch (loginError) {
       setPassword("");
+      setConfirmation(null);
       navigate(`/login?confirmed=1&email=${encodeURIComponent(confirmation.email)}`, { replace: true });
     }
   }
@@ -106,23 +107,7 @@ export default function Login() {
   async function startGoogleLogin() {
     if (!google.ok || configLoading) return;
     try {
-      const verifier = createCodeVerifier();
-      const challenge = await createCodeChallenge(verifier);
-      const state = randomState();
-      sessionStorage.setItem("google_pkce_verifier", verifier);
-      sessionStorage.setItem("google_pkce_state", state);
-      const redirectUri = `${window.location.origin}${config.callbackPath}`;
-      const params = new URLSearchParams({
-        client_id: config.clientId,
-        response_type: "code",
-        scope: "openid email profile",
-        redirect_uri: redirectUri,
-        identity_provider: "Google",
-        code_challenge: challenge,
-        code_challenge_method: "S256",
-        state,
-      });
-      window.location.assign(`https://${config.hostedUiDomain}/oauth2/authorize?${params}`);
+      await beginGoogleLogin(config);
     } catch (googleError) {
       setBanner({ title: "Connexion Google impossible", message: googleError.message });
     }
@@ -138,6 +123,13 @@ export default function Login() {
             <h1>Bon retour parmi nous</h1>
             <p>Suivez votre stage de fin d’études, de la candidature au rapport final.</p>
           </div>
+          <div className="photo-message">
+            <div className="photo-message-copy">
+              <span className="photo-kicker">Votre parcours compte</span>
+              <strong>Chaque étape vous rapproche de votre avenir.</strong>
+              <span>Organisez votre stage avec confiance.</span>
+            </div>
+          </div>
           <p className="signup-prompt">Pas encore de compte ? <Link to="/signup">Créer un compte</Link><Link className="arrow-link" to="/signup" aria-label="Créer un compte"><MoveUpRight size={17} /></Link></p>
         </div>
       </section>
@@ -147,6 +139,9 @@ export default function Login() {
           <div className="form-heading">
             <p className="eyebrow">Espace personnel</p>
             <h2>{confirmation ? "Confirmez votre adresse e-mail" : "Connexion"}</h2>
+            <p style={{ marginBottom: "2rem" }}>
+              Pas de compte ? <Link to="/signup">Créer un compte</Link>
+            </p>
           </div>
           {banner && <ErrorBanner title={banner.title} message={banner.message} onClose={() => setBanner(null)} />}
           {unconfirmedEmail && !confirmation && (
@@ -161,7 +156,6 @@ export default function Login() {
           {confirmation ? (
             <ConfirmCodeStep
               email={confirmation.email}
-              password={confirmation.password}
               onConfirmed={confirmedLogin}
               onBack={() => setConfirmation(null)}
             />
@@ -187,15 +181,14 @@ export default function Login() {
               </button>
               <div className="social-divider"><span>ou</span></div>
               {!configLoading && (
-                <Tooltip content={google.ok ? "Continuer avec Google" : google.reason}>
-                  <button className="google-button" type="button" disabled={!google.ok} onClick={() => void startGoogleLogin()}>
-                    <GoogleIcon />Continuer avec Google
-                  </button>
-                </Tooltip>
+                <button className="google-button" type="button" disabled={!google.ok} title={!google.ok ? google.reason : undefined} onClick={() => void startGoogleLogin()}>
+                  <GoogleIcon />Continuer avec Google
+                </button>
               )}
             </form>
           )}
         </div>
+        <p className="form-footer">© 2026 PFE Connect</p>
       </section>
     </main>
   );

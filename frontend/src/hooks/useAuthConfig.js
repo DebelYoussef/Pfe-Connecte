@@ -35,7 +35,8 @@ export default function useAuthConfig() {
         } catch (loadError) {
           loadPromise = null;
           if (active) setError(loadError);
-          return;
+        } finally {
+          if (active) setLoading(false);
         }
       }
       if (active) setConfig(cache);

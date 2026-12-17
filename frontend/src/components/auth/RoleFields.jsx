@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { X } from "lucide-react";
 import useReferenceData from "../../hooks/useReferenceData";
 import Skeleton from "../ui/Skeleton";
+import ErrorBanner from "../ErrorBanner";
 
 const SKILLS = [
   "python", "java", "aws", "docker", "react", "sql", "spring", "linux",
@@ -134,6 +135,7 @@ export default function RoleFields({
   if (role === "ENS") {
     return (
       <>
+        {reference.error && <ErrorBanner title="Listes indisponibles" message={reference.error.message || "Les listes de référence sont indisponibles."} onRetry={reference.retry} />}
         <Select
           id={`${prefix}etab`}
           label="Établissement"
@@ -154,6 +156,7 @@ export default function RoleFields({
 
   return (
     <>
+      {reference.error && <ErrorBanner title="Listes indisponibles" message={reference.error.message || "Les listes de référence sont indisponibles."} onRetry={reference.retry} />}
       <Select
         id={`${prefix}etab`}
         label="Établissement"

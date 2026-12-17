@@ -33,3 +33,25 @@ export async function createCodeChallenge(verifier) {
 export function randomState() {
   return base64Url(secureRandomBytes(32));
 }
+
+export async function startGoogleLogin(config) {
+  const verifier = createCodeVerifier();
+  const challenge = await createCodeChallenge(verifier);
+  const state = randomState();
+  sessionStorage.setItem("google_pkce_verifier", verifier);
+  sessionStorage.setItem("google_pkce_state", state);
+  sessionStorage.removeItem("google_pkce_exchange");
+  sessionStorage.removeItem("pendingGoogleProfile");
+  const redirectUri = `${window.location.origin}${config.callbackPath}`;
+  const params = new URLSearchParams({
+    client_id: config.clientId,
+    response_type: "code",
+    scope: "openid email profile",
+    redirect_uri: redirectUri,
+    identity_provider: "Google",
+    code_challenge: challenge,
+    code_challenge_method: "S256",
+    state,
+  });
+  window.location.assign(`https://${config.hostedUiDomain}/oauth2/authorize?${params}`);
+}
