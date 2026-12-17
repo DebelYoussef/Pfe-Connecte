@@ -7,53 +7,25 @@ import {
   LoaderCircle,
   MoveUpRight,
   School,
-  X,
 } from "lucide-react";
 import { useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import useReferenceData from "../hooks/useReferenceData";
-import Skeleton from "./ui/Skeleton";
 import ThemeToggle from "./ThemeToggle";
-import ErrorBanner, { getErrorBanner } from "./ErrorBanner";
+import ErrorBanner from "./ErrorBanner";
+import ConfirmCodeStep from "./auth/ConfirmCodeStep";
+import RoleFields from "./auth/RoleFields";
+import Tooltip from "./ui/Tooltip";
 import { api } from "../api";
 import { saveSession, homeFor } from "../auth";
+import useAuthConfig, { googleAvailable } from "../hooks/useAuthConfig";
+import { createCodeChallenge, createCodeVerifier, randomState } from "../lib/pkce";
 
-const GOOGLE_ENABLED = false;
-const FIELD_ORDER = [
-  "firstName",
-  "lastName",
-  "email",
-  "password",
-  "confirmPassword",
-  "etab",
-  "department",
-  "specialty",
-  "gouvernorat",
-  "companyName",
-  "accepted",
-];
-const skills = [
-  "python",
-  "java",
-  "aws",
-  "docker",
-  "react",
-  "sql",
-  "spring",
-  "linux",
-  "kubernetes",
-  "django",
-  "typescript",
-  "git",
-  "mongodb",
-  "node",
-  "angular",
-];
 const roles = [
   ["ETU", "Étudiant", GraduationCap],
   ["ENT", "Entreprise", Building2],
   ["ENS", "Enseignant", School],
 ];
+
 function Brand() {
   return (
     <Link to="/login" className="brand-mark">
@@ -62,143 +34,23 @@ function Brand() {
     </Link>
   );
 }
+
 const GoogleIcon = () => (
   <svg className="google-mark" viewBox="0 0 24 24" aria-hidden="true">
-    <path
-      fill="#4285F4"
-      d="M21.35 12.23c0-.74-.07-1.45-.21-2.13H12v4.03h5.24a4.48 4.48 0 0 1-1.94 2.94v2.45h3.14c1.84-1.69 2.91-4.18 2.91-7.29Z"
-    />
-    <path
-      fill="#34A853"
-      d="M12 21.6c2.63 0 4.84-.87 6.45-2.36l-3.14-2.45c-.87.58-1.98.92-3.31.92-2.54 0-4.69-1.72-5.46-4.03H3.3v2.53A9.74 9.74 0 0 0 12 21.6Z"
-    />
-    <path
-      fill="#FBBC05"
-      d="M6.54 13.68A5.85 5.85 0 0 1 6.23 12c0-.58.11-1.15.31-1.68V7.79H3.3A9.74 9.74 0 0 0 2.27 12c0 1.52.36 2.96 1.03 4.21l3.24-2.53Z"
-    />
-    <path
-      fill="#EA4335"
-      d="M12 6.29c1.43 0 2.71.49 3.72 1.46l2.79-2.79C16.84 3.37 14.63 2.4 12 2.4a9.74 9.74 0 0 0-8.7 5.39l3.24 2.53c.77-2.31 2.92-4.03 5.46-4.03Z"
-    />
+    <path fill="#4285F4" d="M21.35 12.23c0-.74-.07-1.45-.21-2.13H12v4.03h5.24a4.48 4.48 0 0 1-1.94 2.94v2.45h3.14c1.84-1.69 2.91-4.18 2.91-7.29Z" />
+    <path fill="#34A853" d="M12 21.6c2.63 0 4.84-.87 6.45-2.36l-3.14-2.45c-.87.58-1.98.92-3.31.92-2.54 0-4.69-1.72-5.46-4.03H3.3v2.53A9.74 9.74 0 0 0 12 21.6Z" />
+    <path fill="#FBBC05" d="M6.54 13.68A5.85 5.85 0 0 1 6.23 12c0-.58.11-1.15.31-1.68V7.79H3.3A9.74 9.74 0 0 0 2.27 12c0 1.52.36 2.96 1.03 4.21l3.24-2.53Z" />
+    <path fill="#EA4335" d="M12 6.29c1.43 0 2.71.49 3.72 1.46l2.79-2.79C16.84 3.37 14.63 2.4 12 2.4a9.74 9.74 0 0 0-8.7 5.39l3.24 2.53c.77-2.31 2.92-4.03 5.46-4.03Z" />
   </svg>
 );
-function Select({
-  id,
-  label,
-  value,
-  onChange,
-  onBlur,
-  options,
-  error,
-  disabled = false,
-  disabledTooltip,
-  loading = false,
-  emptyMessage,
-}) {
-  const showEmptyHint = Boolean(emptyMessage && !loading && options.length === 0);
-  const describedBy = [
-    error ? `${id}-error` : null,
-    showEmptyHint ? `${id}-hint` : null,
-  ].filter(Boolean).join(" ") || undefined;
-  return (
-    <div className="field-group">
-      <label htmlFor={id}>{label}</label>
-      {loading ? (
-        <Skeleton className="signup-reference-skeleton" />
-      ) : (
-        <div title={disabled ? disabledTooltip : undefined}>
-          <select
-            id={id}
-            value={value}
-            onChange={(e) => onChange(e.target.value)}
-            onBlur={onBlur}
-            disabled={disabled}
-            aria-invalid={error ? "true" : undefined}
-            aria-describedby={describedBy}
-          >
-            <option value="">
-              {showEmptyHint ? "Aucune option disponible pour le moment" : "Sélectionner"}
-            </option>
-            {options.map((x) => {
-              const o = typeof x === "string" ? { value: x, label: x } : x;
-              return (
-                <option key={o.value} value={o.value}>
-                  {o.label}
-                </option>
-              );
-            })}
-          </select>
-        </div>
-      )}
-      {showEmptyHint && (
-        <p id={`${id}-hint`} className="text-sm text-[var(--muted)]">
-          {emptyMessage}
-        </p>
-      )}
-      {error && (
-        <p id={`${id}-error`} className="field-error">
-          {error}
-        </p>
-      )}
-    </div>
-  );
-}
-function Tags({ label, values, onChange, optional }) {
-  const [text, setText] = useState("");
-  function add(v) {
-    const t = v.trim().toLowerCase();
-    if (t && !values.includes(t) && values.length < 10)
-      onChange([...values, t]);
-    setText("");
-  }
-  return (
-    <div className="field-group">
-      <label>
-        {label}
-        {optional && <span className="optional-label"> (facultatif)</span>}
-      </label>
-      <div className="tag-input-wrap">
-        {values.map((v) => (
-          <span className="tag-chip" key={v}>
-            {v}
-            <button
-              type="button"
-              onClick={() => onChange(values.filter((x) => x !== v))}
-              aria-label={`Supprimer ${v}`}
-            >
-              <X size={13} />
-            </button>
-          </span>
-        ))}
-        <input
-          value={text}
-          onChange={(e) => setText(e.target.value)}
-          onKeyDown={(e) => {
-            if ((e.key === "Enter" || e.key === ",") && text.trim()) {
-              e.preventDefault();
-              add(text);
-            }
-          }}
-          placeholder="Écrire puis appuyer sur Entrée"
-        />
-      </div>
-      {!optional && (
-        <div className="tag-suggestions">
-          <span>Suggestions :</span>
-          {skills.slice(0, 6).map((x) => (
-            <button type="button" key={x} onClick={() => add(x)}>
-              {x}
-            </button>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
+
 export default function Signup() {
   const navigate = useNavigate();
+  const { config, loading: configLoading } = useAuthConfig();
+  const google = googleAvailable(config);
+  const [step, setStep] = useState(1);
   const [role, setRole] = useState("ETU");
-  const [f, setF] = useState({
+  const [form, setForm] = useState({
     firstName: "",
     lastName: "",
     email: "",
@@ -213,188 +65,170 @@ export default function Signup() {
     expertise: [],
   });
   const [accepted, setAccepted] = useState(false);
-  const [show, setShow] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
   const [showConfirm, setShowConfirm] = useState(false);
   const [loading, setLoading] = useState(false);
   const [errors, setErrors] = useState({});
-  const [emailTaken, setEmailTaken] = useState(false);
   const [banner, setBanner] = useState(null);
-  const reference = useReferenceData({
-    etab: role === "ETU" ? f.etab : "",
-    department: role === "ETU" ? f.department : "",
-  });
-  const institutions = reference.institutions.map((item) => ({
-    value: item.id,
-    label: item.name,
-  }));
-  const departments = reference.error
-    ? []
-    : reference.departments
-        .filter((item) => f.etab && item.id.startsWith(`${f.etab}#`))
-        .map((item) => ({ value: item.code, label: item.name }));
-  const selectedDepartment = reference.departments.find(
-    (item) => item.code === f.department && item.id.startsWith(`${f.etab}#`),
-  );
-  const specialties = reference.error || !selectedDepartment
-    ? []
-    : reference.specialties
-        .filter((item) => item.id.startsWith(`${selectedDepartment.id}#`))
-        .map((item) => ({ value: item.code, label: item.name }));
-  const referenceErrorMessage = reference.error?.status === 429
-    ? "Trop de requêtes, réessayez dans un instant."
-    : reference.error?.message || "Les listes de référence sont indisponibles.";
+  const [destination, setDestination] = useState("");
 
-  const clearField = (k) =>
-    setErrors((p) => (p[k] ? { ...p, [k]: "" } : p));
-  const set = (k, v) => {
-    setF((x) =>
-      k === "etab"
-        ? { ...x, etab: v, department: "", specialty: "" }
-        : k === "department"
-          ? { ...x, department: v, specialty: "" }
-          : { ...x, [k]: v },
-    );
-    clearField(k);
-    if (k === "etab") {
-      clearField("department");
-      clearField("specialty");
-    } else if (k === "department") {
-      clearField("specialty");
-    }
-    if (k === "email") setEmailTaken(false);
+  const strength = useMemo(() => form.password
+    ? Math.min(4,
+      (form.password.length >= 8 ? 1 : 0) +
+      (/[A-Z]/.test(form.password) ? 1 : 0) +
+      (/\d/.test(form.password) ? 1 : 0) +
+      (/[^A-Za-z0-9]/.test(form.password) ? 1 : 0))
+    : 0, [form.password]);
+
+  function setValue(key, value) {
+    setForm((current) => key === "etab"
+      ? { ...current, etab: value, department: "", specialty: "" }
+      : key === "department"
+        ? { ...current, department: value, specialty: "" }
+        : { ...current, [key]: value });
+    setErrors((current) => ({ ...current, [key]: "" }));
     setBanner(null);
-  };
-  const strength = useMemo(
-    () =>
-      f.password
-        ? Math.min(
-            4,
-            (f.password.length >= 8 ? 1 : 0) +
-              (/[A-Z]/.test(f.password) ? 1 : 0) +
-              (/\d/.test(f.password) ? 1 : 0) +
-              (/[^A-Za-z0-9]/.test(f.password) ? 1 : 0),
-          )
-        : 0,
-    [f.password],
-  );
-  const validate = () => {
-    const e = {};
-    if (!f.firstName) e.firstName = "Le prénom est obligatoire.";
-    if (!f.lastName) e.lastName = "Le nom est obligatoire.";
-    if (!f.email) e.email = "L’adresse e-mail est obligatoire.";
-    else if (!/\S+@\S+\.\S+/.test(f.email))
-      e.email = "Saisissez une adresse e-mail valide.";
-    if (f.password.length < 8) e.password = "Minimum 8 caractères.";
-    if (f.confirmPassword !== f.password)
-      e.confirmPassword = "Les mots de passe ne correspondent pas.";
+  }
+
+  function validate() {
+    const next = {};
+    if (!form.firstName) next.firstName = "Le prénom est obligatoire.";
+    if (!form.lastName) next.lastName = "Le nom est obligatoire.";
+    if (!form.email) next.email = "L’adresse e-mail est obligatoire.";
+    else if (!/\S+@\S+\.\S+/.test(form.email)) next.email = "Saisissez une adresse e-mail valide.";
+    if (form.password.length < 8) next.password = "Minimum 8 caractères.";
+    if (form.confirmPassword !== form.password) next.confirmPassword = "Les mots de passe ne correspondent pas.";
     if (role === "ETU") {
-      if (!f.etab) e.etab = "L’établissement est obligatoire.";
-      if (!f.department) e.department = "Le département est obligatoire.";
-      if (!f.specialty) e.specialty = "La spécialité est obligatoire.";
-      if (!f.gouvernorat) e.gouvernorat = "Le gouvernorat est obligatoire.";
+      if (!form.etab) next.etab = "L’établissement est obligatoire.";
+      if (!form.department) next.department = "Le département est obligatoire.";
+      if (!form.specialty) next.specialty = "La spécialité est obligatoire.";
+      if (!form.gouvernorat) next.gouvernorat = "Le gouvernorat est obligatoire.";
     }
-    if (role === "ENT" && !f.companyName)
-      e.companyName = "Le nom est obligatoire.";
-    if (role === "ENS" && !f.etab) e.etab = "L’établissement est obligatoire.";
-    if (!accepted) e.accepted = "Vous devez accepter les conditions.";
-    return e;
-  };
-  const blur = (k) => {
-    if (k === "email" && emailTaken) return;
-    const msg = validate()[k] || "";
-    setErrors((p) => ({ ...p, [k]: msg }));
-  };
-  const focusId = (k) =>
-    k === "etab" && role === "ENS" ? "teacher-etab" : k;
-  async function submit(e) {
-    e.preventDefault();
+    if (role === "ENT" && !form.companyName) next.companyName = "Le nom est obligatoire.";
+    if (role === "ENS" && !form.etab) next.etab = "L’établissement est obligatoire.";
+    if (!accepted) next.accepted = "Vous devez accepter les conditions.";
+    return next;
+  }
+
+  function mapServerFields(details) {
+    if (!details) return {};
+    if (details.fields && typeof details.fields === "object" && !Array.isArray(details.fields)) return details.fields;
+    if (Array.isArray(details.fields)) {
+      return Object.fromEntries(details.fields.map((field) => [field, "Valeur invalide."]));
+    }
+    return {};
+  }
+
+  async function submit(event) {
+    event.preventDefault();
     if (loading) return;
     setBanner(null);
-    setEmailTaken(false);
-    const errs = validate();
-    setErrors(errs);
-    const first = FIELD_ORDER.find((k) => errs[k]);
-    if (first) {
-      document.getElementById(focusId(first))?.focus();
+    const nextErrors = validate();
+    setErrors(nextErrors);
+    const firstError = Object.keys(nextErrors)[0];
+    if (firstError) {
+      document.getElementById(firstError)?.focus();
       return;
     }
+    const email = form.email.trim();
+    const payload = role === "ETU"
+      ? {
+          role, email, password: form.password,
+          firstName: form.firstName, lastName: form.lastName,
+          etab: form.etab, department: form.department, specialty: form.specialty,
+          gouvernorat: form.gouvernorat, skills: form.skills,
+        }
+      : role === "ENT"
+        ? {
+            role, email, password: form.password,
+            firstName: form.firstName, lastName: form.lastName,
+            companyName: form.companyName,
+          }
+        : {
+            role, email, password: form.password,
+            firstName: form.firstName, lastName: form.lastName,
+            etab: form.etab, expertise: form.expertise,
+          };
     setLoading(true);
     try {
-      const email = f.email.trim();
-      const payload =
-        role === "ETU"
-          ? {
-              role,
-              email,
-              password: f.password,
-              firstName: f.firstName,
-              lastName: f.lastName,
-              etab: f.etab,
-              department: f.department,
-              specialty: f.specialty,
-              gouvernorat: f.gouvernorat,
-              skills: f.skills,
-            }
-          : role === "ENT"
-            ? {
-                role,
-                email,
-                password: f.password,
-                firstName: f.firstName,
-                lastName: f.lastName,
-                companyName: f.companyName,
-              }
-            : {
-                role,
-                email,
-                password: f.password,
-                firstName: f.firstName,
-                lastName: f.lastName,
-                etab: f.etab,
-                expertise: f.expertise,
-              };
-      const { token, user } = await api("/v1/auth/signup", {
-        method: "POST",
-        body: payload,
-      });
-      saveSession({ token, user });
-      navigate(homeFor(user.role), { replace: true });
-    } catch (err) {
-      if (err.status === 409 && err.code === "EMAIL_TAKEN") {
-        setEmailTaken(true);
-        setErrors((p) => ({
-          ...p,
-          email: "Cette adresse e-mail est déjà utilisée.",
-        }));
+      const result = await api("/v1/auth/signup", { method: "POST", body: payload });
+      setForm((current) => ({ ...current, email: result.email || email }));
+      setDestination(result.codeDelivery?.destination || email);
+      setStep(2);
+    } catch (signupError) {
+      if (signupError.status === 409 && signupError.code === "EMAIL_TAKEN") {
+        setErrors((current) => ({ ...current, email: "Cette adresse e-mail est déjà utilisée." }));
         document.getElementById("email")?.focus();
+      } else if (signupError.status === 400) {
+        setErrors((current) => ({ ...current, ...mapServerFields(signupError.details) }));
+      } else if (signupError.status === 429) {
+        setBanner({ title: "Trop de tentatives", message: "Trop de tentatives, réessayez dans un instant." });
+      } else if (signupError.status === 502) {
+        setBanner({ title: "Service indisponible", message: "Service d’authentification indisponible, réessayez plus tard." });
+      } else {
+        setBanner({ title: "Inscription impossible", message: signupError.message || "Réessayez dans un instant." });
       }
-      setBanner(getErrorBanner(err, "signup"));
     } finally {
       setLoading(false);
     }
   }
-  function field(k, label, type = "text") {
-    const err = errors[k];
+
+  async function confirmedLogin() {
+    try {
+      const result = await api("/v1/auth/login", {
+        method: "POST",
+        body: { email: form.email.trim(), password: form.password },
+      });
+      saveSession({ token: result.token, user: result.user });
+      setForm((current) => ({ ...current, password: "", confirmPassword: "" }));
+      navigate(homeFor(result.user.role), { replace: true });
+    } catch (loginError) {
+      setForm((current) => ({ ...current, password: "", confirmPassword: "" }));
+      navigate(`/login?confirmed=1&email=${encodeURIComponent(form.email.trim())}`, { replace: true });
+    }
+  }
+
+  async function startGoogleLogin() {
+    if (!google.ok || configLoading) return;
+    try {
+      const verifier = createCodeVerifier();
+      const challenge = await createCodeChallenge(verifier);
+      const state = randomState();
+      sessionStorage.setItem("google_pkce_verifier", verifier);
+      sessionStorage.setItem("google_pkce_state", state);
+      const redirectUri = `${window.location.origin}${config.callbackPath}`;
+      const params = new URLSearchParams({
+        client_id: config.clientId,
+        response_type: "code",
+        scope: "openid email profile",
+        redirect_uri: redirectUri,
+        identity_provider: "Google",
+        code_challenge: challenge,
+        code_challenge_method: "S256",
+        state,
+      });
+      window.location.assign(`https://${config.hostedUiDomain}/oauth2/authorize?${params}`);
+    } catch (googleError) {
+      setBanner({ title: "Connexion Google impossible", message: googleError.message });
+    }
+  }
+
+  function field(key, label, type = "text") {
     return (
       <div className="field-group">
-        <label htmlFor={k}>{label}</label>
+        <label htmlFor={key}>{label}</label>
         <input
-          id={k}
+          id={key}
           type={type}
-          value={f[k]}
-          onChange={(e) => set(k, e.target.value)}
-          onBlur={() => blur(k)}
-          aria-invalid={err ? "true" : undefined}
-          aria-describedby={err ? `${k}-error` : undefined}
+          value={form[key]}
+          onChange={(event) => setValue(key, event.target.value)}
+          aria-invalid={errors[key] ? "true" : undefined}
         />
-        {err && (
-          <p id={`${k}-error`} className="field-error">
-            {err}
-          </p>
-        )}
+        {errors[key] && <p id={`${key}-error`} className="field-error">{errors[key]}</p>}
       </div>
     );
   }
+
   return (
     <main className="auth-page signup-page">
       <section className="brand-panel">
@@ -402,295 +236,94 @@ export default function Signup() {
           <Brand />
           <div className="welcome-copy">
             <p className="eyebrow">Construisez votre avenir</p>
-            <h1>Rejoignez PFE Connect</h1>
+            <h1>{step === 1 ? "Rejoignez PFE Connect" : "Confirmez votre adresse e-mail"}</h1>
             <p>Un seul espace pour votre stage de fin d’études.</p>
           </div>
-          <div className="signup-steps">
-            <div className="signup-step">
-              <span>1</span>
-              <p>Postulez aux offres</p>
-            </div>
-            <div className="signup-step">
-              <span>2</span>
-              <p>Signez votre convention en ligne</p>
-            </div>
-            <div className="signup-step">
-              <span>3</span>
-              <p>Suivez votre stage et déposez votre rapport</p>
-            </div>
-          </div>
-          <p className="signup-prompt">
-            Déjà un compte ? <Link to="/login">Se connecter</Link>
-            <Link className="arrow-link" to="/login" aria-label="Se connecter">
-              <MoveUpRight size={17} />
-            </Link>
-          </p>
         </div>
       </section>
       <section className="form-panel">
         <div className="form-topbar">
-          <div className="compact-brand">
-            <Brand />
-          </div>
+          <div className="compact-brand"><Brand /></div>
           <ThemeToggle />
         </div>
         <div className="signup-form-wrap">
-          <div className="form-heading">
-            <p className="eyebrow">Créez votre espace</p>
-            <h2>Créer un compte</h2>
-            <p>
-              Déjà inscrit ? <Link to="/login">Se connecter</Link>
-            </p>
-          </div>
-          {banner && (
-            <ErrorBanner
-              title={banner.title}
-              message={banner.message}
-              onClose={() => setBanner(null)}
-            />
-          )}
-          {reference.error && role !== "ENT" && (
-            <ErrorBanner
-              title={reference.error.status === 429 ? "Trop de requêtes" : "Listes indisponibles"}
-              message={referenceErrorMessage}
-              onRetry={reference.retry}
-            />
-          )}
-          <form onSubmit={submit} noValidate>
-            <fieldset className="role-selector">
-              <legend className="sr-only">Choisissez votre profil</legend>
-              {roles.map(([v, label, Icon]) => (
-                <button
-                  type="button"
-                  key={v}
-                  className={`role-card ${role === v ? "selected" : ""}`}
-                  onClick={() => {
-                    setRole(v);
-                    setBanner(null);
-                  }}
-                  aria-pressed={role === v}
-                >
-                  <Icon size={18} />
-                  <span>{label}</span>
-                  {role === v && <Check className="role-check" size={14} />}
-                </button>
-              ))}
-            </fieldset>
-            <div className="name-grid">
-              {field("firstName", "Prénom")}
-              {field("lastName", "Nom")}
-            </div>
-            {field("email", "Adresse e-mail", "email")}
-            <div className="field-group">
-              <label htmlFor="password">Mot de passe</label>
-              <div className="password-input-wrap">
-                <input
-                  id="password"
-                  type={show ? "text" : "password"}
-                  value={f.password}
-                  onChange={(e) => set("password", e.target.value)}
-                  onBlur={() => blur("password")}
-                  aria-invalid={errors.password ? "true" : undefined}
-                  aria-describedby={
-                    errors.password ? "password-error" : undefined
-                  }
-                />
-                <button
-                  type="button"
-                  className="password-toggle"
-                  onClick={() => setShow(!show)}
-                >
-                  {show ? <EyeOff size={18} /> : <Eye size={18} />}
-                </button>
+          {step === 1 ? (
+            <>
+              <div className="form-heading">
+                <p className="eyebrow">Créez votre espace</p>
+                <h2>Créer un compte</h2>
+                <p>Déjà inscrit ? <Link to="/login">Se connecter</Link></p>
               </div>
-              <div className="strength-bar">
-                {[1, 2, 3, 4].map((x) => (
-                  <span
-                    key={x}
-                    className={
-                      x <= strength ? `filled strength-${strength}` : ""
-                    }
-                  />
-                ))}
-              </div>
-              {errors.password && (
-                <p id="password-error" className="field-error">
-                  {errors.password}
-                </p>
-              )}
-            </div>
-            <div className="field-group">
-              <label htmlFor="confirmPassword">Confirmer le mot de passe</label>
-              <div className="password-input-wrap">
-                <input
-                  id="confirmPassword"
-                  type={showConfirm ? "text" : "password"}
-                  value={f.confirmPassword}
-                  onChange={(e) => set("confirmPassword", e.target.value)}
-                  onBlur={() => blur("confirmPassword")}
-                  aria-invalid={errors.confirmPassword ? "true" : undefined}
-                  aria-describedby={
-                    errors.confirmPassword ? "confirmPassword-error" : undefined
-                  }
-                />
-                <button
-                  type="button"
-                  className="password-toggle"
-                  onClick={() => setShowConfirm(!showConfirm)}
-                >
-                  {showConfirm ? <EyeOff size={18} /> : <Eye size={18} />}
-                </button>
-              </div>
-              {errors.confirmPassword && (
-                <p id="confirmPassword-error" className="field-error">
-                  {errors.confirmPassword}
-                </p>
-              )}
-            </div>
-            {role === "ETU" && (
-              <>
-                <Select
-                  id="etab"
-                  label="Établissement"
-                  value={f.etab}
-                  onChange={(v) => set("etab", v)}
-                  onBlur={() => blur("etab")}
-                  options={institutions}
-                  error={errors.etab}
-                  loading={reference.loading && !institutions.length}
-                  disabled={!institutions.length}
-                  disabledTooltip="Les établissements ne sont pas disponibles."
-                  emptyMessage={!reference.error ? "Aucune option disponible pour le moment. Contactez l’administrateur." : undefined}
-                />
+              {banner && <ErrorBanner title={banner.title} message={banner.message} onClose={() => setBanner(null)} />}
+              <form onSubmit={submit} noValidate>
+                <fieldset className="role-selector">
+                  <legend className="sr-only">Choisissez votre profil</legend>
+                  {roles.map(([value, label, Icon]) => (
+                    <button type="button" key={value} className={`role-card ${role === value ? "selected" : ""}`} onClick={() => { setRole(value); setErrors({}); setBanner(null); }} aria-pressed={role === value}>
+                      <Icon size={18} /><span>{label}</span>{role === value && <Check className="role-check" size={14} />}
+                    </button>
+                  ))}
+                </fieldset>
                 <div className="name-grid">
-                  <Select
-                    id="department"
-                    label="Département"
-                    value={f.department}
-                    onChange={(v) => set("department", v)}
-                    onBlur={() => blur("department")}
-                    options={departments}
-                    error={errors.department}
-                    loading={Boolean(f.etab && reference.loading)}
-                    disabled={!f.etab || reference.loading || !departments.length}
-                    disabledTooltip={!f.etab ? "Choisissez d’abord un établissement." : "Aucun département disponible. Contactez l’administrateur."}
-                    emptyMessage={f.etab && !reference.error ? "Aucune option disponible pour le moment. Contactez l’administrateur." : undefined}
-                  />
-                  <Select
-                    id="specialty"
-                    label="Spécialité"
-                    value={f.specialty}
-                    onChange={(v) => set("specialty", v)}
-                    onBlur={() => blur("specialty")}
-                    options={specialties}
-                    error={errors.specialty}
-                    loading={Boolean(f.department && reference.loading)}
-                    disabled={!f.department || reference.loading || !specialties.length}
-                    disabledTooltip={!f.department ? "Choisissez d’abord un département." : "Aucune spécialité disponible. Contactez l’administrateur."}
-                    emptyMessage={f.department && !reference.error ? "Aucune option disponible pour le moment. Contactez l’administrateur." : undefined}
-                  />
+                  {field("firstName", "Prénom")}
+                  {field("lastName", "Nom")}
                 </div>
-                <Select
-                  id="gouvernorat"
-                  label="Gouvernorat"
-                  value={f.gouvernorat}
-                  onChange={(v) => set("gouvernorat", v)}
-                  onBlur={() => blur("gouvernorat")}
-                  options={[
-                    "Tunis",
-                    "Sousse",
-                    "Sfax",
-                    "Monastir",
-                    "Nabeul",
-                    "Gabès",
-                    "Gafsa",
-                    "Bizerte",
-                  ]}
-                  error={errors.gouvernorat}
-                />
-                <Tags
-                  label="Compétences"
-                  values={f.skills}
-                  onChange={(v) => set("skills", v)}
-                />
-              </>
-            )}
-            {role === "ENT" && field("companyName", "Nom de l’entreprise")}
-            {role === "ENS" && (
-              <>
-                <Select
-                  id="teacher-etab"
-                  label="Établissement"
-                  value={f.etab}
-                  onChange={(v) => set("etab", v)}
-                  onBlur={() => blur("etab")}
-                  options={institutions}
-                  error={errors.etab}
-                  loading={reference.loading && !institutions.length}
-                  disabled={!institutions.length}
-                  disabledTooltip="Les établissements ne sont pas disponibles."
-                  emptyMessage={!reference.error ? "Aucune option disponible pour le moment. Contactez l’administrateur." : undefined}
-                />
-                <Tags
-                  label="Domaines d’expertise"
-                  values={f.expertise}
-                  onChange={(v) => set("expertise", v)}
-                  optional
-                />
-              </>
-            )}
-            <label className="terms-row">
-              <input
-                id="accepted"
-                type="checkbox"
-                checked={accepted}
-                onChange={(e) => {
-                  setAccepted(e.target.checked);
-                  clearField("accepted");
-                  setBanner(null);
-                }}
-                onBlur={() => blur("accepted")}
-                aria-invalid={errors.accepted ? "true" : undefined}
-                aria-describedby={errors.accepted ? "accepted-error" : undefined}
-              />{" "}
-              <span>
-                J’accepte les <Link to="/terms">conditions d’utilisation</Link>
-              </span>
-            </label>
-            {errors.accepted && (
-              <p id="accepted-error" className="field-error">
-                {errors.accepted}
-              </p>
-            )}
-            <button className="submit-button" disabled={loading}>
-              {loading ? (
-                <>
-                  <LoaderCircle className="spinner" size={18} />
-                  Création en cours…
-                </>
-              ) : (
-                "Créer mon compte"
-              )}
-            </button>
-            <div className="social-divider">
-              <span>ou</span>
-            </div>
-            <button
-              className="google-button"
-              type="button"
-              disabled={!GOOGLE_ENABLED}
-              title="Bientôt disponible"
-              onClick={() =>
-                GOOGLE_ENABLED && navigate("/signup/complete-profile")
-              }
-            >
-              <GoogleIcon />
-              Continuer avec Google
-            </button>
-            <p className="disabled-note">
-              TODO : l’authentification Google sera disponible prochainement.
-            </p>
-          </form>
+                {field("email", "Adresse e-mail", "email")}
+                <div className="field-group">
+                  <label htmlFor="password">Mot de passe</label>
+                  <div className="password-input-wrap">
+                    <input id="password" type={showPassword ? "text" : "password"} value={form.password} onChange={(event) => setValue("password", event.target.value)} aria-invalid={errors.password ? "true" : undefined} />
+                    <button type="button" className="password-toggle" onClick={() => setShowPassword((value) => !value)} aria-label={showPassword ? "Masquer le mot de passe" : "Afficher le mot de passe"}>
+                      {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+                    </button>
+                  </div>
+                  <div className="strength-bar">{[1, 2, 3, 4].map((value) => <span key={value} className={value <= strength ? `filled strength-${strength}` : ""} />)}</div>
+                  {errors.password && <p id="password-error" className="field-error">{errors.password}</p>}
+                </div>
+                <div className="field-group">
+                  <label htmlFor="confirmPassword">Confirmer le mot de passe</label>
+                  <div className="password-input-wrap">
+                    <input id="confirmPassword" type={showConfirm ? "text" : "password"} value={form.confirmPassword} onChange={(event) => setValue("confirmPassword", event.target.value)} aria-invalid={errors.confirmPassword ? "true" : undefined} />
+                    <button type="button" className="password-toggle" onClick={() => setShowConfirm((value) => !value)} aria-label={showConfirm ? "Masquer le mot de passe" : "Afficher le mot de passe"}>
+                      {showConfirm ? <EyeOff size={18} /> : <Eye size={18} />}
+                    </button>
+                  </div>
+                  {errors.confirmPassword && <p id="confirmPassword-error" className="field-error">{errors.confirmPassword}</p>}
+                </div>
+                <RoleFields role={role} values={form} setValue={setValue} errors={errors} />
+                <label className="terms-row">
+                  <input id="accepted" type="checkbox" checked={accepted} onChange={(event) => setAccepted(event.target.checked)} />
+                  <span>J’accepte les <Link to="/terms">conditions d’utilisation</Link></span>
+                </label>
+                {errors.accepted && <p id="accepted-error" className="field-error">{errors.accepted}</p>}
+                <button className="submit-button" disabled={loading}>
+                  {loading ? <><LoaderCircle className="spinner" size={18} /> Création en cours…</> : "Créer mon compte"}
+                </button>
+                <div className="social-divider"><span>ou</span></div>
+                {!configLoading && (
+                  <Tooltip content={google.ok ? "Continuer avec Google" : google.reason}>
+                    <button className="google-button" type="button" disabled={!google.ok} onClick={() => void startGoogleLogin()}>
+                      <GoogleIcon />Continuer avec Google
+                    </button>
+                  </Tooltip>
+                )}
+              </form>
+            </>
+          ) : (
+            <>
+              <div className="form-heading">
+                <p className="eyebrow">Vérification</p>
+                <h2>Confirmez votre adresse e-mail</h2>
+              </div>
+              <ConfirmCodeStep
+                email={form.email}
+                destination={destination}
+                password={form.password}
+                onConfirmed={confirmedLogin}
+                onBack={() => setStep(1)}
+              />
+            </>
+          )}
         </div>
       </section>
     </main>

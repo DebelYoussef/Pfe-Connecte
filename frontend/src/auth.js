@@ -32,6 +32,10 @@ export function getUser() {
 export function logout() {
   localStorage.removeItem(TOKEN_KEY);
   localStorage.removeItem(USER_KEY);
+  sessionStorage.removeItem("pendingGoogleProfile");
+  sessionStorage.removeItem("google_pkce_verifier");
+  sessionStorage.removeItem("google_pkce_state");
+  sessionStorage.removeItem("google_pkce_exchange");
 }
 
 export function homeFor(role) {
@@ -40,11 +44,14 @@ export function homeFor(role) {
 
 function isExpired(token) {
   try {
-    const b64 = token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
+    if (typeof token !== "string") return true;
+    const parts = token.split(".");
+    if (parts.length !== 3 || !parts[1]) return true;
+    const b64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
     const payload = JSON.parse(atob(b64.padEnd(Math.ceil(b64.length / 4) * 4, "=")));
-    return typeof payload.exp === "number" && payload.exp * 1000 <= Date.now();
+    return typeof payload.exp !== "number" || payload.exp * 1000 <= Date.now();
   } catch {
-    return false; // undecodable: let the server decide
+    return true;
   }
 }
 
