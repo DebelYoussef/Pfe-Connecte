@@ -34,6 +34,7 @@ def ddb(monkeypatch):
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "testing")
     monkeypatch.setenv("TABLE_OFFERS", "pfe-connect-Offers")
     monkeypatch.setenv("TABLE_USERS", "pfe-connect-Users")  # create reads the caller's companyName
+    monkeypatch.setenv("TABLE_REFERENCE", "pfe-connect-Reference")  # identity resolution (ALIAS, EMAIL)
     db._resource = None
     db._client = None
     with mock_aws():
@@ -57,6 +58,14 @@ def ddb(monkeypatch):
             BillingMode="PAY_PER_REQUEST",
             KeySchema=[{"AttributeName": "userId", "KeyType": "HASH"}],
             AttributeDefinitions=[{"AttributeName": "userId", "AttributeType": "S"}],
+        )
+        boto3.client("dynamodb").create_table(
+            TableName="pfe-connect-Reference",
+            BillingMode="PAY_PER_REQUEST",
+            KeySchema=[{"AttributeName": "type", "KeyType": "HASH"},
+                       {"AttributeName": "id", "KeyType": "RANGE"}],
+            AttributeDefinitions=[{"AttributeName": "type", "AttributeType": "S"},
+                                  {"AttributeName": "id", "AttributeType": "S"}],
         )
         users = boto3.resource("dynamodb").Table("pfe-connect-Users")
         users.put_item(Item={"userId": "ent-1", "role": "ENT", "companyName": "Acme"})
