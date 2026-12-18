@@ -1,4 +1,4 @@
-import { getToken, logout } from "./auth";
+import { clearSession, getToken } from "./auth";
 
 const BASE_URL = (import.meta.env.VITE_API_URL || "").replace(/\/+$/, "");
 const PUBLIC_PATHS = [
@@ -11,7 +11,7 @@ const PUBLIC_PATHS = [
 
 export async function api(
   path,
-  { method = "GET", body, token: explicitToken, noRedirectOn401 = false } = {},
+  { method = "GET", body, token: explicitToken, noRedirectOn401 = false, signal } = {},
 ) {
   const isPublic = PUBLIC_PATHS.includes(path.split("?")[0]);
   const token = explicitToken !== undefined ? explicitToken : getToken();
@@ -26,6 +26,7 @@ export async function api(
       method,
       headers,
       body: body !== undefined ? JSON.stringify(body) : undefined,
+      signal,
     });
   } catch {
     throw {
@@ -48,7 +49,7 @@ export async function api(
 
   if (!res.ok) {
     if (res.status === 401 && !isPublic && !noRedirectOn401) {
-      logout();
+      clearSession();
       window.location.assign("/login");
     }
     const e = data?.error ?? {};
@@ -64,7 +65,7 @@ export async function api(
       !isPublic &&
       !noRedirectOn401
     ) {
-      logout();
+      clearSession();
       window.location.assign("/login?reason=profile");
     }
     throw error;

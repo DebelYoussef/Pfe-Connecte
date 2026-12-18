@@ -9,10 +9,11 @@ const HOMES = {
   ADM: "/admin",
 };
 
-export function saveSession({ token, user }) {
+export function saveSession({ token, user, loginMethod }) {
   localStorage.setItem(TOKEN_KEY, token);
   localStorage.setItem(USER_KEY, JSON.stringify(user));
   sessionStorage.removeItem("pendingGoogleProfile");
+  if (loginMethod) localStorage.setItem("loginMethod", loginMethod);
   if (typeof window !== "undefined") {
     window.dispatchEvent(new Event("pfe:session-updated"));
   }
@@ -30,13 +31,32 @@ export function getUser() {
   }
 }
 
-export function logout() {
+export function clearSession() {
   localStorage.removeItem(TOKEN_KEY);
   localStorage.removeItem(USER_KEY);
+  localStorage.removeItem("loginMethod");
   sessionStorage.removeItem("pendingGoogleProfile");
   sessionStorage.removeItem("google_pkce_verifier");
   sessionStorage.removeItem("google_pkce_state");
   sessionStorage.removeItem("google_pkce_exchange");
+}
+
+export async function logout() {
+  let destination = "/login";
+  if (localStorage.getItem("loginMethod") === "google") {
+    try {
+      const { getAuthConfigForLogout, googleAvailable } = await import("./hooks/useAuthConfig");
+      const config = await getAuthConfigForLogout(2000);
+      if (config?.hostedUiDomain && config.clientId && googleAvailable(config).ok) {
+        const logoutUri = encodeURIComponent(`${window.location.origin}/login`);
+        destination = `https://${config.hostedUiDomain}/logout?client_id=${encodeURIComponent(config.clientId)}&logout_uri=${logoutUri}`;
+      }
+    } catch {
+      destination = "/login";
+    }
+  }
+  clearSession();
+  window.location.assign(destination);
 }
 
 export function homeFor(role) {
@@ -60,7 +80,7 @@ export function isAuthenticated() {
   const token = getToken();
   if (!token || !getUser()) return false;
   if (isExpired(token)) {
-    logout();
+    clearSession();
     return false;
   }
   return true;

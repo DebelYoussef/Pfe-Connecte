@@ -74,7 +74,7 @@ export default function AuthCallback() {
           if (import.meta.env.DEV) {
             console.debug("[auth callback] GET /v1/me", { status: 200, code: null });
           }
-          saveSession({ token: idToken, user });
+          saveSession({ token: idToken, user, loginMethod: "google" });
           navigate(homeFor(user.role), { replace: true });
         } catch (meError) {
           if (import.meta.env.DEV) {

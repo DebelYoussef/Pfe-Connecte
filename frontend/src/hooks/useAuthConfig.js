@@ -4,6 +4,18 @@ import { api } from "../api";
 let cache = null;
 let loadPromise = null;
 
+export async function getAuthConfigForLogout(timeoutMs = 2000) {
+  if (cache) return cache;
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    cache = await api("/v1/auth/config", { signal: controller.signal });
+    return cache;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
 export function googleAvailable(config) {
   if (!config?.googleEnabled || !config.hostedUiDomain) {
     return {

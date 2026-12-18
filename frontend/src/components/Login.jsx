@@ -64,7 +64,7 @@ export default function Login() {
         method: "POST",
         body: { email: email.trim(), password },
       });
-      saveSession({ token: result.token, user: result.user });
+      saveSession({ token: result.token, user: result.user, loginMethod: "password" });
       setPassword("");
       navigate(homeFor(result.user.role), { replace: true });
     } catch (loginError) {
@@ -93,7 +93,7 @@ export default function Login() {
         method: "POST",
         body: { email: confirmation.email, password: confirmation.password },
       });
-      saveSession({ token: result.token, user: result.user });
+      saveSession({ token: result.token, user: result.user, loginMethod: "password" });
       setPassword("");
       setConfirmation(null);
       navigate(homeFor(result.user.role), { replace: true });

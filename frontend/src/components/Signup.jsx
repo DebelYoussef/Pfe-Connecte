@@ -186,7 +186,7 @@ export default function Signup() {
         method: "POST",
         body: { email: form.email.trim(), password: form.password },
       });
-      saveSession({ token: result.token, user: result.user });
+      saveSession({ token: result.token, user: result.user, loginMethod: "password" });
       setForm((current) => ({ ...current, password: "", confirmPassword: "" }));
       navigate(homeFor(result.user.role), { replace: true });
     } catch (loginError) {

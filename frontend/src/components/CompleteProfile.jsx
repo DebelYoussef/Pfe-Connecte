@@ -43,7 +43,7 @@ export default function CompleteProfile() {
             noRedirectOn401: true,
           });
           if (!active) return;
-          saveSession({ token: parsed.idToken, user });
+          saveSession({ token: parsed.idToken, user, loginMethod: "google" });
           navigate(homeFor(user.role), { replace: true });
         } catch (profileError) {
           if (!active) return;
@@ -96,7 +96,7 @@ export default function CompleteProfile() {
         token: parsed.idToken,
         noRedirectOn401: true,
       });
-      saveSession({ token: parsed.idToken, user });
+      saveSession({ token: parsed.idToken, user, loginMethod: "google" });
       navigate(homeFor(user.role), { replace: true });
     } catch (profileError) {
       if (profileError.status === 403 && profileError.code === "PROFILE_REQUIRED") {
@@ -167,14 +167,14 @@ export default function CompleteProfile() {
         noRedirectOn401: true,
       });
       sessionStorage.removeItem("pendingGoogleProfile");
-      saveSession({ token: pending.idToken, user: result.user });
+      saveSession({ token: pending.idToken, user: result.user, loginMethod: "google" });
       navigate(homeFor(result.user.role), { replace: true });
     } catch (profileError) {
       if (profileError.status === 409 && profileError.code === "PROFILE_EXISTS") {
         try {
           const user = await api("/v1/me", { token: pending.idToken, noRedirectOn401: true });
           sessionStorage.removeItem("pendingGoogleProfile");
-          saveSession({ token: pending.idToken, user });
+          saveSession({ token: pending.idToken, user, loginMethod: "google" });
           navigate(homeFor(user.role), { replace: true });
         } catch {
           setBanner({ title: "Profil existant", message: "Impossible de charger votre profil. Recommencez la connexion." });
