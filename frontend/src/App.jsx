@@ -49,6 +49,7 @@ import AdminInstitutions from "./pages/admin/AdminInstitutions";
 import AdminInstitutionDetail from "./pages/admin/AdminInstitutionDetail";
 import AdminHome from "./pages/admin/AdminHome";
 import VerifyConvention from "./pages/public/VerifyConvention";
+import AuthCallback from "./pages/AuthCallback";
 
 function PublicOnly({ children }) {
   if (isAuthenticated()) {
@@ -62,6 +63,7 @@ export default function App() {
   return (
     <Routes>
       <Route path="/verify/:id" element={<VerifyConvention />} />
+      <Route path="/auth/callback" element={<AuthCallback />} />
       <Route
         path="/login"
         element={

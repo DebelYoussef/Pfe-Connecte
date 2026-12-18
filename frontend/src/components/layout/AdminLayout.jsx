@@ -6,7 +6,7 @@ import {
   UsersRound,
 } from "lucide-react";
 import { useState } from "react";
-import { Link, NavLink, Outlet, useNavigate } from "react-router-dom";
+import { Link, NavLink, Outlet } from "react-router-dom";
 import { getUser, logout } from "../../auth";
 import { AdminOverviewProvider, useAdminOverview } from "../../context/AdminOverviewContext";
 import { NotificationsProvider, useNotifications } from "../../context/NotificationsContext";
@@ -31,13 +31,11 @@ const notificationService = {
 function AdminShell() {
   const [logoutOpen, setLogoutOpen] = useState(false);
   const user = getUser() || {};
-  const navigate = useNavigate();
   const { overview } = useAdminOverview();
   const { unreadCount, hasMore } = useNotifications();
 
   function confirmLogout() {
-    logout();
-    navigate("/login", { replace: true });
+    void logout();
   }
 
   const links = [

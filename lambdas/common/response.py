@@ -7,7 +7,7 @@ import json
 import os
 import traceback
 
-from .auth import build_claims, check_role, jwt_claims, load_profile
+from .auth import build_claims, check_role, jwt_claims, resolve_profile
 from .errors import ApiError, BadRequest, Forbidden, NotFound
 from .log import get_logger
 
@@ -55,9 +55,10 @@ class Request:
         return self._jwt
 
     def resolve(self, allow_no_profile=False):
-        """Claims + Users lookup. 403 PROFILE_REQUIRED when the token has no profile, unless allowed."""
+        """Claims + identity resolution (Users by sub, ALIAS, verified-e-mail link; see common/auth.py).
+        403 PROFILE_REQUIRED when nothing resolves, unless allowed."""
         if self._claims is None:
-            profile = load_profile(self.jwt["sub"])
+            profile = resolve_profile(self.jwt, self.log)
             if profile is None and not allow_no_profile:
                 raise Forbidden("Complete your profile", code="PROFILE_REQUIRED")
             self.has_profile = profile is not None
@@ -70,7 +71,16 @@ class Request:
 
     @property
     def user_id(self):
-        return self.claims["sub"]
+        """The RESOLVED userId (the native account's sub), never the token sub."""
+        claims = self.claims
+        if not self.has_profile:
+            raise Forbidden("Complete your profile", code="PROFILE_REQUIRED")
+        return claims["sub"]
+
+    @property
+    def new_user_id(self):
+        """The userId a NEW profile gets (complete-profile only): the sub of the caller's own account."""
+        return self.jwt["sub"]
 
     @property
     def role(self):
@@ -102,7 +112,7 @@ class Router:
         self._routes = {}
 
     def route(self, key, roles=None, public=False, allow_no_profile=False):
-        """public: no claims needed. allow_no_profile: a valid token whose sub has no Users item is
+        """public: no claims needed. allow_no_profile: a valid token that resolves to no Users item is
         accepted (GET /v1/me and POST /v1/auth/complete-profile only)."""
         def decorator(fn):
             self._routes[key] = (fn, roles, public, allow_no_profile)

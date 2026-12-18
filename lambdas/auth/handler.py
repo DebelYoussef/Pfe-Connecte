@@ -2,7 +2,9 @@
 (bio and links included), student CV lifecycle, teacher expertise.
 
 Identity lives in Amazon Cognito (lambdas/common/cognito.py is the only module that talks to it). The
-Users item is keyed by the Cognito `sub`; role and etab never travel in a token. Passwords are never
+Users item is keyed by the `sub` of the person's FIRST (native) account; a later sign-in with another
+Cognito user of the same verified e-mail (Google) resolves to it through an ALIAS item (common/auth.py).
+Role and etab never travel in a token. Passwords are never
 stored and never logged: they go to Cognito only.
 
 CV (docs/schema.md 12.1): one fixed object per student, cvs/{userId}/cv.pdf. `Users.cvUploadedAt`
@@ -22,6 +24,7 @@ from boto3.dynamodb.conditions import Key
 from botocore.exceptions import ClientError
 
 from common import cognito
+from common.auth import is_email_verified
 from common.cv import (CV_CONTENT_TYPE, CV_EXPIRES_IN, CV_MAX_BYTES, cv_bucket, cv_key,
                        presigned_cv_url, s3_client)
 from common.db import now_iso, table
@@ -388,6 +391,21 @@ def _email_taken(email):
         Key={"type": "EMAIL", "id": email}, ConsistentRead=True).get("Item") is not None
 
 
+def _email_taken_error(email=None):
+    """409 EMAIL_TAKEN with details.provider: GOOGLE when the account that owns the e-mail was created
+    with Google (Users.authProvider), PASSWORD otherwise, so the frontend can say "sign in with Google"."""
+    provider = "PASSWORD"
+    if email:
+        owner = table("reference").get_item(
+            Key={"type": "EMAIL", "id": email}, ConsistentRead=True).get("Item")
+        if owner and owner.get("userId"):
+            user = table("users").get_item(Key={"userId": owner["userId"]},
+                                           ConsistentRead=True).get("Item")
+            if user and user.get("authProvider") == "GOOGLE":
+                provider = "GOOGLE"
+    return Conflict("Email already registered", code="EMAIL_TAKEN", details={"provider": provider})
+
+
 def _create_profile(item, pending_email):
     """Users + EMAIL + delete of the pending record, in ONE transaction."""
     write_profile(item, pending_email=pending_email)
@@ -397,7 +415,7 @@ def _create_profile(item, pending_email):
 def _cognito_sign_up(email, password):
     """SignUp; an e-mail that already exists in Cognito is replaced when its account is UNCONFIRMED
     (the old code and password stop working), refused with EMAIL_TAKEN when it is confirmed."""
-    taken = Conflict("Email already registered", code="EMAIL_TAKEN")
+    taken = Conflict("Email already registered", code="EMAIL_TAKEN", details={"provider": "PASSWORD"})
     try:
         return cognito.sign_up(email, password)
     except cognito.UserExists:
@@ -425,7 +443,7 @@ def signup(req):
     payload = _profile_payload(body, role, email)
 
     if _email_taken(email):
-        raise Conflict("Email already registered", code="EMAIL_TAKEN")
+        raise _email_taken_error(email)
 
     previous = _pending_raw(email)
     _put_pending(email, payload)
@@ -517,8 +535,8 @@ def _sub_of(id_token):
     # here. Tokens sent by clients are never decoded by this code: API Gateway validates them.
     try:
         payload = id_token.split(".")[1]
-        claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
-        return claims["sub"]
+        decoded = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+        return decoded["sub"]
     except Exception:
         raise BadGateway("Authentication service error") from None
 
@@ -591,21 +609,22 @@ def complete_profile(req):
     body = req.json_body()
     if body.get("role") in FORBIDDEN_SELF_ROLES:  # before any other validation
         raise Forbidden("This role cannot be self-assigned", code="ROLE_NOT_ALLOWED")
-    if req.has_profile:
+    if req.has_profile:  # the sub, or its alias, already resolves to a Users item
         raise Conflict("Profile already exists", code="PROFILE_EXISTS")
-    claims = req.jwt
-    email = (claims.get("email") or "").strip().lower()
-    if not email or str(claims.get("email_verified", "")).lower() != "true":
+    token = req.jwt
+    email = (token.get("email") or "").strip().lower()
+    if not email or not is_email_verified(token):
         raise Forbidden("E-mail address not verified", code="EMAIL_NOT_VERIFIED")
 
     role = as_enum(body.get("role"), "role", PUBLIC_ROLES)
     _reject_unknown(body, PROFILE_BODY_FIELDS[role])
-    item = _user_item(_profile_payload(body, role, email), req.user_id, "GOOGLE")
+    item = _user_item(_profile_payload(body, role, email), req.new_user_id, "GOOGLE")
     try:
         write_profile(item)
     except ProfileConflict as err:
         if err.user and not err.email:
             raise Conflict("Profile already exists", code="PROFILE_EXISTS") from None
+        # only a race, or an e-mail whose account cannot be linked (its Users item is missing)
         raise Conflict("This e-mail already has an account: sign in with your password",
                        code="EMAIL_TAKEN") from None
     req.log.info("profile_completed", userId=item["userId"], role=role)

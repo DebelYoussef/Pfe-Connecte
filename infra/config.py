@@ -55,8 +55,10 @@ SIGNOUT_PATH = "/login"
 GOOGLE_PROVIDER = "Google"
 GOOGLE_FILE = ROOT / "infra" / "google.json"   # {"client_id": "...", "client_secret": "..."}, gitignored
 GOOGLE_SCOPES = "openid email profile"
-GOOGLE_ATTRIBUTES = {"email": "email", "given_name": "given_name", "family_name": "family_name",
-                     "username": "sub"}
+# email_verified is mapped so that a federated ID token carries it. The app client is NEVER given write
+# access to email_verified (no WriteAttributes on it): only this provider mapping can set it.
+GOOGLE_ATTRIBUTES = {"email": "email", "email_verified": "email_verified", "given_name": "given_name",
+                     "family_name": "family_name", "username": "sub"}
 
 
 def hosted_ui_prefix(account):

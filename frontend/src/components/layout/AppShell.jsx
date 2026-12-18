@@ -1,6 +1,6 @@
 import { Lock, LogOut, Menu } from "lucide-react";
 import { useEffect, useState } from "react";
-import { Link, NavLink, Outlet, useNavigate } from "react-router-dom";
+import { Link, NavLink, Outlet } from "react-router-dom";
 import { getUser, logout } from "../../auth";
 import { NotificationsProvider, useNotifications } from "../../context/NotificationsContext";
 import NotificationBell from "../NotificationBell";
@@ -33,7 +33,6 @@ function ShellContent({
   const [menuOpen, setMenuOpen] = useState(false);
   const [logoutOpen, setLogoutOpen] = useState(false);
   const [user, setUser] = useState(() => getUser() || {});
-  const navigate = useNavigate();
   const fullName =
     [user.firstName, user.lastName].filter(Boolean).join(" ") ||
     user.email ||
@@ -51,9 +50,8 @@ function ShellContent({
   }, []);
 
   function confirmLogout() {
-    logout();
     setLogoutOpen(false);
-    navigate("/login", { replace: true });
+    void logout();
   }
 
   return (
