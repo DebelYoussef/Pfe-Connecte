@@ -47,6 +47,7 @@ export async function startGoogleLogin(config) {
     client_id: config.clientId,
     response_type: "code",
     scope: "openid email profile",
+    prompt: "select_account",
     redirect_uri: redirectUri,
     identity_provider: "Google",
     code_challenge: challenge,

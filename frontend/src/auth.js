@@ -12,6 +12,7 @@ const HOMES = {
 export function saveSession({ token, user }) {
   localStorage.setItem(TOKEN_KEY, token);
   localStorage.setItem(USER_KEY, JSON.stringify(user));
+  sessionStorage.removeItem("pendingGoogleProfile");
   if (typeof window !== "undefined") {
     window.dispatchEvent(new Event("pfe:session-updated"));
   }

@@ -156,8 +156,16 @@ export default function Signup() {
       setStep(2);
     } catch (signupError) {
       if (signupError.status === 409 && signupError.code === "EMAIL_TAKEN") {
-        setErrors((current) => ({ ...current, email: "Cette adresse e-mail est déjà utilisée." }));
-        document.getElementById("email")?.focus();
+        if (signupError.details?.provider === "GOOGLE") {
+          setBanner({
+            title: "Compte existant",
+            message: "Un compte existe déjà avec cette adresse e-mail. Connectez-vous avec Google.",
+            googleSignIn: true,
+          });
+        } else {
+          setErrors((current) => ({ ...current, email: "Cette adresse e-mail est déjà utilisée." }));
+          document.getElementById("email")?.focus();
+        }
       } else if (signupError.status === 400) {
         setErrors((current) => ({ ...current, ...mapServerFields(signupError.details) }));
       } else if (signupError.status === 429) {
@@ -248,7 +256,22 @@ export default function Signup() {
                 <h2>Créer un compte</h2>
                 <p>Déjà inscrit ? <Link to="/login">Se connecter</Link></p>
               </div>
-              {banner && <ErrorBanner title={banner.title} message={banner.message} onClose={() => setBanner(null)} />}
+              {banner && (
+                <>
+                  <ErrorBanner title={banner.title} message={banner.message} onClose={() => setBanner(null)} />
+                  {banner.googleSignIn && (
+                    <button
+                      className="google-button"
+                      type="button"
+                      disabled={!google.ok || configLoading}
+                      title={!google.ok ? google.reason : undefined}
+                      onClick={() => void startGoogleLogin()}
+                    >
+                      <GoogleIcon />Continuer avec Google
+                    </button>
+                  )}
+                </>
+              )}
               <form onSubmit={submit} noValidate>
                 <fieldset className="role-selector">
                   <legend className="sr-only">Choisissez votre profil</legend>

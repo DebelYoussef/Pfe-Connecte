@@ -71,9 +71,18 @@ export default function AuthCallback() {
             token: idToken,
             noRedirectOn401: true,
           });
+          if (import.meta.env.DEV) {
+            console.debug("[auth callback] GET /v1/me", { status: 200, code: null });
+          }
           saveSession({ token: idToken, user });
           navigate(homeFor(user.role), { replace: true });
         } catch (meError) {
+          if (import.meta.env.DEV) {
+            console.debug("[auth callback] GET /v1/me", {
+              status: meError.status,
+              code: meError.code,
+            });
+          }
           if (meError.status === 403 && meError.code === "PROFILE_REQUIRED") {
             sessionStorage.setItem("pendingGoogleProfile", JSON.stringify({
               idToken,

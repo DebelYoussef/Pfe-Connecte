@@ -26,24 +26,95 @@ export default function CompleteProfile() {
   const [loading, setLoading] = useState(false);
   const [errors, setErrors] = useState({});
   const [banner, setBanner] = useState(null);
+  const [checkingProfile, setCheckingProfile] = useState(true);
 
   useEffect(() => {
+    let active = true;
     try {
       const parsed = JSON.parse(sessionStorage.getItem("pendingGoogleProfile"));
       if (!parsed?.idToken) {
         navigate("/login", { replace: true });
         return;
       }
-      setPending(parsed);
-      setValues((current) => ({
-        ...current,
-        firstName: parsed.firstName || "",
-        lastName: parsed.lastName || "",
-      }));
+      async function checkProfile() {
+        try {
+          const user = await api("/v1/me", {
+            token: parsed.idToken,
+            noRedirectOn401: true,
+          });
+          if (!active) return;
+          saveSession({ token: parsed.idToken, user });
+          navigate(homeFor(user.role), { replace: true });
+        } catch (profileError) {
+          if (!active) return;
+          if (profileError.status === 403 && profileError.code === "PROFILE_REQUIRED") {
+            setPending(parsed);
+            setValues((current) => ({
+              ...current,
+              firstName: parsed.firstName || "",
+              lastName: parsed.lastName || "",
+            }));
+          } else if (profileError.status === 401) {
+            sessionStorage.removeItem("pendingGoogleProfile");
+            navigate("/login", { replace: true });
+          } else {
+            setBanner({
+              title: "Impossible de vérifier le profil",
+              message: profileError.message || "Réessayez dans un instant.",
+              retry: true,
+            });
+          }
+        } finally {
+          if (active) setCheckingProfile(false);
+        }
+      }
+      void checkProfile();
     } catch {
+      sessionStorage.removeItem("pendingGoogleProfile");
       navigate("/login", { replace: true });
     }
+    return () => {
+      active = false;
+    };
   }, [navigate]);
+
+  async function retryProfileCheck() {
+    let parsed;
+    try {
+      parsed = JSON.parse(sessionStorage.getItem("pendingGoogleProfile"));
+    } catch {
+      parsed = null;
+    }
+    if (!parsed?.idToken) {
+      navigate("/login", { replace: true });
+      return;
+    }
+    setCheckingProfile(true);
+    setBanner(null);
+    try {
+      const user = await api("/v1/me", {
+        token: parsed.idToken,
+        noRedirectOn401: true,
+      });
+      saveSession({ token: parsed.idToken, user });
+      navigate(homeFor(user.role), { replace: true });
+    } catch (profileError) {
+      if (profileError.status === 403 && profileError.code === "PROFILE_REQUIRED") {
+        setPending(parsed);
+      } else if (profileError.status === 401) {
+        sessionStorage.removeItem("pendingGoogleProfile");
+        navigate("/login", { replace: true });
+      } else {
+        setBanner({
+          title: "Impossible de vérifier le profil",
+          message: profileError.message || "Réessayez dans un instant.",
+          retry: true,
+        });
+      }
+    } finally {
+      setCheckingProfile(false);
+    }
+  }
 
   function setValue(key, value) {
     setValues((current) => key === "etab"
@@ -117,7 +188,7 @@ export default function CompleteProfile() {
         setBanner({
           title: "Création impossible",
           message: profileError.code === "EMAIL_NOT_VERIFIED"
-            ? "Cette adresse e-mail Google n’est pas vérifiée."
+            ? "Google n'a pas confirmé cette adresse e-mail. Utilisez un autre compte Google."
             : "Ce rôle ne peut pas être attribué automatiquement.",
         });
       } else if (profileError.status === 400) {
@@ -137,6 +208,19 @@ export default function CompleteProfile() {
     navigate("/login", { replace: true });
   }
 
+  if (checkingProfile) return null;
+  if (banner?.retry && !pending) {
+    return (
+      <main className="complete-profile-page">
+        <section className="complete-profile-panel">
+          <div className="complete-profile-topbar"><Link to="/login" className="brand-mark"><span className="brand-monogram">PC</span><span>PFE Connect</span></Link><ThemeToggle /></div>
+          <div className="complete-profile-card">
+            <ErrorBanner title={banner.title} message={banner.message} onRetry={retryProfileCheck} />
+          </div>
+        </section>
+      </main>
+    );
+  }
   if (!pending) return null;
   return (
     <main className="complete-profile-page">
