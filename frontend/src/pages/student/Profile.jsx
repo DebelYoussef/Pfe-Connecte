@@ -25,7 +25,6 @@ import {
   getMe,
   updateMe,
   uploadToPresignedPost,
-  STUDENT_RECOMMENDATIONS_REFRESHED_EVENT,
 } from "../../services";
 import ActionButton from "./parts/ActionButton";
 import FileDropzone from "./parts/FileDropzone";
@@ -190,7 +189,6 @@ export default function Profile() {
   const [forms, setForms] = useState(null);
   const [saving, setSaving] = useState({});
   const [errors, setErrors] = useState({});
-  const [recommendationRefreshError, setRecommendationRefreshError] = useState(null);
   const [toast, setToast] = useState("");
   const closeToast = useCallback(() => setToast(""), []);
   const [avatarPreview, setAvatarPreview] = useState(null);
@@ -218,23 +216,6 @@ export default function Profile() {
   useEffect(() => {
     load();
   }, [load]);
-
-  useEffect(() => {
-    function onRecommendationsRefreshed(event) {
-      setRecommendationRefreshError(
-        event.detail.error ? getErrorBanner(event.detail.error) : null,
-      );
-    }
-    window.addEventListener(
-      STUDENT_RECOMMENDATIONS_REFRESHED_EVENT,
-      onRecommendationsRefreshed,
-    );
-    return () =>
-      window.removeEventListener(
-        STUDENT_RECOMMENDATIONS_REFRESHED_EVENT,
-        onRecommendationsRefreshed,
-      );
-  }, []);
 
   const dirty = forms && base ? Object.fromEntries(Object.keys(forms).map((key) => [key, !same(forms[key], base[key])])) : {};
   const anyDirty = Object.values(dirty).some(Boolean) || Boolean(cvFile);
@@ -414,13 +395,6 @@ export default function Profile() {
   return (
     <section className="student-page">
       <PageHeader eyebrow="Mon compte" title="Mon profil" subtitle="Gérez les informations de votre espace étudiant." />
-      {recommendationRefreshError && (
-        <ErrorBanner
-          title={recommendationRefreshError.title}
-          message={recommendationRefreshError.message}
-          onClose={() => setRecommendationRefreshError(null)}
-        />
-      )}
 
       <div className="grid items-start gap-6 lg:grid-cols-[300px_minmax(0,1fr)]">
         <aside id="profil-identite" className={`${card} flex flex-col items-center p-6 text-center lg:sticky lg:top-[100px]`}>

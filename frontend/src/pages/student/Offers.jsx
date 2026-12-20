@@ -4,20 +4,13 @@ import { Link } from 'react-router-dom'
 import PageHeader from '../../components/ui/PageHeader'
 import StatusBadge from '../../components/ui/StatusBadge'
 import EmptyState from '../../components/ui/EmptyState'
-import ErrorBanner, { getErrorBanner } from '../../components/ErrorBanner'
+import ErrorBanner from '../../components/ErrorBanner'
 import ConfirmDialog from '../../components/ui/ConfirmDialog'
 import OfferActionButton from '../../components/ui/OfferActionButton'
 import Tooltip from '../../components/ui/Tooltip'
 import Toast from '../../components/ui/Toast'
 import WorkModeBadge, { WORK_MODES } from '../../components/ui/WorkModeBadge'
-import {
-  applyToOffer,
-  getMe,
-  listMyApplications,
-  listMyRecommendations,
-  listOffers,
-  STUDENT_RECOMMENDATIONS_REFRESHED_EVENT,
-} from '../../services'
+import { applyToOffer, getMe, listMyApplications, listMyRecommendations, listOffers } from '../../services'
 
 function OfferCard({ offer, application, activeCount, onApply, compatibility, profileSkills }) {
   const masteredSkills = new Set(profileSkills.map((skill) => skill.toLocaleLowerCase()))
@@ -52,7 +45,7 @@ function OfferCard({ offer, application, activeCount, onApply, compatibility, pr
       </div>
       {compatibility != null && (
         <div className="compatibility">
-          <span>Compatibilité {Math.round(compatibility)} %</span>
+          <span>Compatibilité {compatibility} %</span>
           <i><b style={{ width: `${compatibility}%` }} /></i>
         </div>
       )}
@@ -100,19 +93,6 @@ export default function Offers() {
     load()
   }, [])
 
-  useEffect(() => {
-    function onRecommendationsRefreshed(event) {
-      if (event.detail.error) {
-        setError(event.detail.error)
-        return
-      }
-      setData((current) => ({ ...current, recommendations: event.detail.recommendations.items }))
-      setError(null)
-    }
-    window.addEventListener(STUDENT_RECOMMENDATIONS_REFRESHED_EVENT, onRecommendationsRefreshed)
-    return () => window.removeEventListener(STUDENT_RECOMMENDATIONS_REFRESHED_EVENT, onRecommendationsRefreshed)
-  }, [])
-
   const visible = useMemo(() => {
     const source = tab === 'recommended' ? data.recommendations.map((item) => item.offer) : data.offers
     return source.filter((offer) => {
@@ -140,8 +120,7 @@ export default function Offers() {
   }
 
   if (error) {
-    const banner = getErrorBanner(error)
-    return <ErrorBanner title={banner.title} message={banner.message} onClose={() => setError(null)} />
+    return <ErrorBanner title="Impossible de charger les offres" message={error.message || 'Réessayez dans un instant.'} onClose={() => setError(null)} />
   }
   if (!data.me) return <div className="dashboard-skeleton"><span /><span /><span /></div>
 
@@ -189,19 +168,12 @@ export default function Offers() {
               activeCount={data.me.activeCount}
               onApply={apply}
               profileSkills={profileSkills}
-              compatibility={tab === 'recommended' ? data.recommendations.find((item) => String(item.offerId) === String(offer.offerId))?.score ?? null : null}
+              compatibility={tab === 'recommended' ? data.recommendations.find((item) => String(item.offerId) === String(offer.offerId))?.score : null}
             />
           ))}
         </div>
       ) : (
-        tab === 'recommended' && data.recommendations.length === 0 ? (
-          <EmptyState
-            title="Aucune recommandation"
-            message="Aucune recommandation pour le moment. Complétez vos compétences dans votre profil."
-          />
-        ) : (
-          <EmptyState title="Aucune offre trouvée" message="Modifiez vos filtres pour voir d’autres opportunités." actionLabel="Réinitialiser" actionTo="/student/offres" />
-        )
+        <EmptyState title="Aucune offre trouvée" message="Modifiez vos filtres pour voir d’autres opportunités." actionLabel="Réinitialiser" actionTo="/student/offres" />
       )}
       {dialog && (
         <ConfirmDialog
