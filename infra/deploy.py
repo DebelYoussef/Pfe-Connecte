@@ -454,7 +454,9 @@ def lambda_env(lambda_dir=None):
            "CONFIG_HEALTH_FUNCTION": C.function_name("config_health"),
            # the base URL of the QR code of the final PDF and of the Google callback (schema.md 14)
            "PUBLIC_APP_URL": C.public_app_url(),
-           **cognito_env}
+           **cognito_env,
+           # the auth Lambda invokes it asynchronously after a student profile update
+           "RECOMMENDER_FUNCTION": C.function_name("recommender")}
     for logical in C.TABLES:
         env[f"TABLE_{logical.upper()}"] = C.table_name(logical)
     for logical in C.BUCKETS:

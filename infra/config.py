@@ -241,8 +241,13 @@ _SCHEDULED = {
 SCHEDULED_LAMBDAS = {name: spec for name, spec in _SCHEDULED.items()
                      if (ROOT / "lambdas" / name / "handler.py").is_file()}
 
-# Every Lambda to package and deploy: with routes first, then the scheduled ones.
-FUNCTIONS = sorted(LAMBDAS) + sorted(set(SCHEDULED_LAMBDAS) - set(LAMBDAS))
+# Lambdas with neither route nor schedule: invoked asynchronously by another Lambda or by hand.
+_EVENT_ONLY = ["recommender"]  # invoked by auth after PUT /v1/me (RECOMMENDER_FUNCTION)
+EVENT_LAMBDAS = [n for n in _EVENT_ONLY if (ROOT / "lambdas" / n / "handler.py").is_file()]
+
+# Every Lambda to package and deploy: with routes first, then the scheduled and event ones.
+FUNCTIONS = (sorted(LAMBDAS) + sorted(set(SCHEDULED_LAMBDAS) - set(LAMBDAS))
+             + sorted(set(EVENT_LAMBDAS) - set(LAMBDAS) - set(SCHEDULED_LAMBDAS)))
 
 
 def table_name(logical):

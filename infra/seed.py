@@ -4,7 +4,8 @@
   python infra/seed.py --dry-run   # fake subs, no AWS call at all: only prints the counts
 
 200 students, 40 companies, 30 teachers, 2 responsables, 1 admin, 120 offers,
-100 archived subjects, 3 institutions, each with the structured convention template version 1
+100 generated archived subjects plus 3 fixed subjects for the similar-subject demo, and the top 5
+recommendations of every student. 3 institutions, each with the structured convention template version 1
 (Appendix A of docs/schema.md, Reference CONV_TEMPLATE "{etab}#v1") and its SETTINGS item
 {deadline, deadlineEnabled, templateVersion = 1}. No convention is seeded: they are created through the API.
 Every user has gsiAll = "ALL" (partition key of the Users.allByCreatedAt index) and authProvider PASSWORD.
@@ -29,14 +30,17 @@ import sys
 import threading
 import time
 import uuid
+from decimal import Decimal
 from concurrent.futures import ThreadPoolExecutor
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "lambdas"))
+sys.path.insert(0, str(ROOT))  # algos/
 
 import config as C  # noqa: E402
 from common import cognito  # noqa: E402
 from common.validate import normalize  # noqa: E402
+from algos.recommend import top_offers  # noqa: E402
 
 PASSWORD = "Test1234!"
 COGNITO_WORKERS = 4        # small bounded concurrency: Cognito throttles the admin APIs
@@ -66,6 +70,20 @@ DOMAINS = ["Application web", "Pipeline de données", "Plateforme cloud", "Syst�
            "Chatbot"]
 SECTORS = ["de santé", "bancaire", "e-commerce", "logistique", "éducation", "agricole",
            "touristique", "industriel"]
+# Fixed archived subjects: publish an offer with a similar title or description (for instance
+# "Chatbot de support client") and `similar` lists them.
+DEMO_SUBJECTS = [
+    (2024, "Chatbot de support client",
+     "Assistant conversationnel basé sur le traitement du langage naturel pour répondre aux clients",
+     ["chatbot", "nlp", "python"]),
+    (2023, "Plateforme e-commerce avec paiement en ligne",
+     "Boutique en ligne avec panier, paiement et suivi des commandes", ["django", "python", "sql"]),
+    (2025, "Supervision réseau avec alertes",
+     "Tableau de bord de supervision des équipements réseau et des alertes",
+     ["networking", "linux", "supervision"]),
+]
+
+
 def _field(key, label, type_, source, required=False, sensitive=False, **extra):
     """One template field, written the way Appendix A of docs/schema.md writes it."""
     return {"key": key, "label": label, "type": type_, "source": source, "required": required,
@@ -262,6 +280,20 @@ def build(subs=None):
             items["SubjectsArchive"].append({
                 "year": year, "subjectId": uid("subject", f"{year}-{n}"),
                 "title": title, "tokens": tokens, "keywords": tokens})
+
+    for n, (year, title, description, keywords) in enumerate(DEMO_SUBJECTS, 1):
+        words = {normalize(k) for k in keywords}
+        items["SubjectsArchive"].append({
+            "year": year, "subjectId": uid("subject", f"demo-{n}"), "title": title,
+            "description": description, "tokens": words, "keywords": words})
+
+    # top 5 of every student, as the recommender Lambda would store them after a profile update
+    students = [u for u in items["Users"] if u["role"] == "ETU"]
+    for student in students:
+        for rec in top_offers(student, items["Offers"]):
+            items["Recommendations"].append({
+                "studentId": student["userId"], "rank": rec["rank"], "offerId": rec["offerId"],
+                "score": Decimal(str(rec["score"])), "computedAt": CREATED})
 
     for etab, name in {**ETABS, **EMPTY_ETABS}.items():
         items["Reference"] += [

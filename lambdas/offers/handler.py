@@ -1,10 +1,11 @@
-"""offers Lambda: publish, list, read and update offers; recommendations (stub)."""
+"""offers Lambda: publish, list, read and update offers; stored recommendations."""
 import base64
 import json
 from decimal import Decimal
 
 from botocore.exceptions import ClientError
 
+from common import matching
 from common.db import new_id, now_iso, table
 from common.enums import OFFER_STATUS, WORK_MODE
 from common.errors import BadRequest, Conflict, Forbidden, NotFound
@@ -168,7 +169,7 @@ def create_offer(req):
         "companyId": req.user_id,
         "status": "OPEN",
         "workMode": DEFAULT_WORK_MODE,
-        "similar": [],
+        "similar": matching.similar_subjects(values, req.log),
         "createdAt": created,
     }
     company_name = _company_name(req.user_id)  # snapshot, never updated afterwards
@@ -334,7 +335,7 @@ def update_offer(req):
 # ---------------------------------------------------------- recommendations
 @router.route("GET /v1/students/me/recommendations", roles=("ETU",))
 def list_recommendations(req):
-    return {"items": []}  # matching is a later deliverable
+    return matching.stored_recommendations(req.user_id, public_offer)
 
 
 handler = router.handle

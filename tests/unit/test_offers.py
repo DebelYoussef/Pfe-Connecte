@@ -216,8 +216,8 @@ def test_unknown_offer_is_404(ddb):
     assert body["error"]["code"] == "NOT_FOUND"
 
 
-def test_recommendations_stub(ddb):
-    assert call("GET /v1/students/me/recommendations", tok("ETU", "stu-1")) == (200, {"items": []})
+def test_recommendations_are_for_students_only(ddb):
+    # the stored recommendations themselves are tested in test_recommendations.py
     assert call("GET /v1/students/me/recommendations", tok("ENT", "ent-1"))[0] == 403
 
 
