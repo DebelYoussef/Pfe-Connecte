@@ -34,6 +34,8 @@ const REAL = {
   pdf: false, // NEEDS BACKEND (official PDF with signatures and QR)
 };
 export { REAL };
+export const STUDENT_RECOMMENDATIONS_REFRESHED_EVENT =
+  "pfe:student-recommendations-refreshed";
 // "confirm" stays MOCKED: the conventions backend does not exist yet (the applications Lambda
 // answers 400 "confirm is handled by the conventions service"). Set to true once it exists.
 const REAL_CONFIRM = false;
@@ -931,6 +933,26 @@ async function realUpdateMe(partial = {}) {
     ? await api("/v1/me", { method: "PUT", body: apiFields })
     : await api("/v1/me");
   if (Object.keys(extraFields).length) patchExtras(real.userId, extraFields);
+  if (Object.keys(apiFields).length && REAL.recommendations) {
+    [5000, 12000].forEach((delay) => {
+      window.setTimeout(async () => {
+        try {
+          const recommendations = await listMyRecommendations();
+          window.dispatchEvent(
+            new CustomEvent(STUDENT_RECOMMENDATIONS_REFRESHED_EVENT, {
+              detail: { recommendations },
+            }),
+          );
+        } catch (error) {
+          window.dispatchEvent(
+            new CustomEvent(STUDENT_RECOMMENDATIONS_REFRESHED_EVENT, {
+              detail: { error },
+            }),
+          );
+        }
+      }, delay);
+    });
+  }
   return buildMe(real);
 }
 
@@ -1077,11 +1099,14 @@ async function realListMyRecommendations({ limit, cursor } = {}) {
   const res = await api(`/v1/students/me/recommendations${qs({ limit, cursor })}`);
   const items = await Promise.all(
     (res.items ?? []).map(async (rec) => {
-      const offer = rec.offer ? adaptOffer(rec.offer) : await fetchOfferCached(rec.offerId);
-      return offer ? { ...rec, offer } : null;
+      const offer = rec.offer ? adaptOffer(rec.offer) : await realGetOffer(rec.offerId);
+      return { ...rec, offer };
     }),
   );
-  return { items: items.filter(Boolean), nextCursor: res.nextCursor ?? null };
+  return {
+    items: items.sort((left, right) => left.rank - right.rank),
+    nextCursor: res.nextCursor ?? null,
+  };
 }
 
 // ============================================================================

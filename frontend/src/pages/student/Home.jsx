@@ -3,15 +3,14 @@ import {
   BriefcaseBusiness,
   Check,
   ChevronRight,
-  CircleAlert,
   Cpu,
   FileCheck2,
   FileText,
   Network,
-  RefreshCw,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
+import ErrorBanner, { getErrorBanner } from "../../components/ErrorBanner";
 import {
   getDeadline,
   getMe,
@@ -22,6 +21,7 @@ import {
   listMyJournals,
   listNotifications,
   listMyRecommendations,
+  STUDENT_RECOMMENDATIONS_REFRESHED_EVENT,
 } from "../../services";
 import { getUser } from "../../auth";
 
@@ -74,18 +74,6 @@ function Loading() {
     </div>
   );
 }
-function ErrorBox({ retry }) {
-  return (
-    <div className="dashboard-error" role="alert">
-      <CircleAlert size={18} />
-      Impossible de charger ces informations.
-      <button onClick={retry}>
-        <RefreshCw size={14} />
-        Réessayer
-      </button>
-    </div>
-  );
-}
 function stateHeadline(data) {
   if (data.convention?.state === "APPROVED" && !data.supervision)
     return "Choisissez votre encadrant";
@@ -102,7 +90,7 @@ function daysUntil(date) {
 }
 export default function Home() {
   const [data, setData] = useState(null);
-  const [error, setError] = useState(false);
+  const [error, setError] = useState(null);
   const load = () =>
     Promise.all([
       getMe(),
@@ -139,9 +127,32 @@ export default function Home() {
             deadline,
           }),
       )
-      .catch(() => setError(true));
+      .catch(setError);
   useEffect(() => {
     load();
+  }, []);
+  useEffect(() => {
+    function onRecommendationsRefreshed(event) {
+      if (event.detail.error) {
+        setError(event.detail.error);
+        return;
+      }
+      setData((current) =>
+        current
+          ? { ...current, recommendations: event.detail.recommendations }
+          : current,
+      );
+      setError(null);
+    }
+    window.addEventListener(
+      STUDENT_RECOMMENDATIONS_REFRESHED_EVENT,
+      onRecommendationsRefreshed,
+    );
+    return () =>
+      window.removeEventListener(
+        STUDENT_RECOMMENDATIONS_REFRESHED_EVENT,
+        onRecommendationsRefreshed,
+      );
   }, []);
   const steps = useMemo(() => {
     if (!data) return [];
@@ -160,15 +171,19 @@ export default function Home() {
       current: current === index,
     }));
   }, [data]);
-  if (error)
+  if (error) {
+    const banner = getErrorBanner(error);
     return (
-      <ErrorBox
-        retry={() => {
-          setError(false);
+      <ErrorBanner
+        title={banner.title}
+        message={banner.message}
+        onRetry={() => {
+          setError(null);
           load();
         }}
       />
     );
+  }
   if (!data) return <Loading />;
   const unread = data.notifications.items.filter((n) => !n.read);
   const tasks = [
@@ -229,24 +244,31 @@ export default function Home() {
           </Link>
         </div>
         <div className="recommendations" aria-label="Offres recommandées">
-          {data.recommendations.items.map((item, index) => {
-            const Icon = offerIcons[index];
-            return (
-              <Link
-                className={`offer-card offer-${index + 1}`}
-                key={item.offerId}
-                to={`/student/offres/${item.offerId}`}
-              >
-                <small>0{index + 1}</small>
-                <h2>{item.offer.title}</h2>
-                <span>{item.offer.companyName}</span>
-                <span>
-                  {item.offer.gouvernorat} · {item.offer.durationWeeks} semaines
-                </span>
-                <Icon className="offer-deco" size={86} />
-              </Link>
-            );
-          })}
+          {data.recommendations.items.length ? (
+            data.recommendations.items.map((item, index) => {
+              const Icon = offerIcons[index % offerIcons.length];
+              return (
+                <Link
+                  className={`offer-card offer-${(index % offerIcons.length) + 1}`}
+                  key={item.offerId}
+                  to={`/student/offres/${item.offerId}`}
+                >
+                  <small>0{item.rank}</small>
+                  <h2>{item.offer.title}</h2>
+                  <span>{item.offer.companyName}</span>
+                  <span>
+                    {item.offer.gouvernorat} · {item.offer.durationWeeks} semaines
+                  </span>
+                  <span>Correspondance {Math.round(item.score)} %</span>
+                  <Icon className="offer-deco" size={86} />
+                </Link>
+              );
+            })
+          ) : (
+            <p className="col-span-full text-sm text-[var(--muted)]">
+              Aucune recommandation pour le moment. Complétez vos compétences dans votre profil.
+            </p>
+          )}
         </div>
       </section>
       <div className="dashboard-grid">

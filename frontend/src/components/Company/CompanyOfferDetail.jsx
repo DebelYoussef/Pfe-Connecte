@@ -57,7 +57,7 @@ function AccessError({ status, message }) {
   return (
     <section className="company-offer-error-page" role="alert">
       <PageHeader eyebrow="Espace entreprise" title={forbidden ? "Accès refusé" : "Offre introuvable"} />
-      <p>{message || (forbidden ? "Vous ne pouvez pas consulter cette offre." : "Cette offre n’existe pas ou n’est plus disponible.")}</p>
+      <p>{forbidden ? "Accès refusé" : message || "Cette offre n’existe pas ou n’est plus disponible."}</p>
       <Link className="company-primary-link" to="/company/offres">Retour à mes offres</Link>
     </section>
   );
@@ -73,6 +73,7 @@ export default function CompanyOfferDetail() {
   const [dialog, setDialog] = useState(null);
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState(location.state?.toast || "");
+  const [similarWarning] = useState(location.state?.similarWarning ?? null);
 
   const load = useCallback(async ({ keepError = false } = {}) => {
     setLoading(true);
@@ -161,6 +162,7 @@ export default function CompanyOfferDetail() {
 
   const transitions = TRANSITIONS[offer.status] || [];
   const closedLabel = offer.status === "CLOSED" ? "Clôturée" : undefined;
+  const similarSubjects = similarWarning ?? offer.similar ?? [];
 
   return (
     <section className="company-offer-detail-page">
@@ -202,11 +204,14 @@ export default function CompanyOfferDetail() {
         />
       )}
 
-      {offer.similar?.length > 0 && (
+      {similarSubjects.length > 0 && (
         <aside className="company-similar-banner" aria-label="Sujets similaires détectés">
-          <strong>Sujets similaires détectés</strong>
+          <strong>
+            Des sujets similaires existent dans les archives (
+            {similarSubjects.length}). Votre offre est publiée.
+          </strong>
           <ul>
-            {offer.similar.map((subject) => (
+            {similarSubjects.map((subject) => (
               <li key={subject.subjectId}>
                 Sujet {subject.subjectId} · {Math.round(subject.score * 100)} %
               </li>

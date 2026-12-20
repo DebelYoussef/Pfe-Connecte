@@ -40,6 +40,26 @@ export function getErrorBanner(err, context) {
       message: err.message || "Vérifiez les champs du formulaire.",
     };
   }
+  const knownErrors = {
+    FORBIDDEN: { title: "Accès refusé", message: "Accès refusé" },
+    BAD_REQUEST: {
+      title: "Informations invalides",
+      message: "Vérifiez les informations saisies.",
+    },
+    VALIDATION_ERROR: {
+      title: "Informations invalides",
+      message: "Vérifiez les informations saisies.",
+    },
+    CONFLICT: {
+      title: "Action impossible",
+      message: "Cette action ne peut pas être effectuée.",
+    },
+    NOT_FOUND: {
+      title: "Introuvable",
+      message: "La ressource demandée est introuvable.",
+    },
+  };
+  if (knownErrors[err?.code]) return knownErrors[err.code];
   return {
     title: "Une erreur est survenue",
     message: err?.message || "Veuillez réessayer.",

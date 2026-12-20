@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ArrowLeft } from "lucide-react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import ErrorBanner from "../../components/ErrorBanner";
+import ErrorBanner, { getErrorBanner } from "../../components/ErrorBanner";
 import ConfirmDialog from "../../components/ui/ConfirmDialog";
 import PageHeader from "../../components/ui/PageHeader";
 import Skeleton from "../../components/ui/Skeleton";
@@ -85,6 +85,8 @@ export default function CompanyOfferForm() {
     : isEdit && !dirty
       ? "Aucune modification à enregistrer"
       : "";
+  const loadErrorBanner = loadError ? getErrorBanner(loadError) : null;
+  const saveErrorBanner = saveError ? getErrorBanner(saveError) : null;
 
   const loadOffer = useCallback(async () => {
     if (!isEdit) {
@@ -175,7 +177,10 @@ export default function CompanyOfferForm() {
         const created = await createOffer(payload);
         navigate(`/company/offres/${created.offerId}`, {
           replace: true,
-          state: { toast: "Offre publiée." },
+          state: {
+            toast: "Offre publiée.",
+            similarWarning: created.similar ?? [],
+          },
         });
       }
     } catch (error) {
@@ -206,8 +211,8 @@ export default function CompanyOfferForm() {
       <section className="company-offer-form-page">
         <PageHeader eyebrow="Espace entreprise" title={isEdit ? "Modifier une offre" : "Nouvelle offre"} />
         <ErrorBanner
-          title={loadError.status === 403 ? "Accès refusé" : loadError.status === 404 ? "Offre introuvable" : "Modification impossible"}
-          message={loadError.message || "Veuillez réessayer."}
+          title={loadError.status === 403 ? "Accès refusé" : loadError.status === 404 ? "Offre introuvable" : loadErrorBanner.title}
+          message={loadErrorBanner.message}
           onRetry={loadOffer}
         />
         <Link className="company-small-link" to="/company/offres">Retour à mes offres</Link>
@@ -229,8 +234,8 @@ export default function CompanyOfferForm() {
 
       {saveError && (
         <ErrorBanner
-          title="Enregistrement impossible"
-          message={saveError.message || "Veuillez réessayer."}
+          title={saveErrorBanner.title}
+          message={saveErrorBanner.message}
           onRetry={() => submit()}
         />
       )}
