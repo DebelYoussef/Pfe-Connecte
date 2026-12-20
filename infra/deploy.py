@@ -139,7 +139,9 @@ def build_zip(lambda_dir):
 def lambda_env():
     env = {"JWT_SECRET": jwt_secret(), "ALLOWED_ORIGIN": "*",
            # the admin Lambda invokes it asynchronously after a change (schema.md 4.9.1)
-           "CONFIG_HEALTH_FUNCTION": C.function_name("config_health")}
+           "CONFIG_HEALTH_FUNCTION": C.function_name("config_health"),
+           # the auth Lambda invokes it asynchronously after a student profile update
+           "RECOMMENDER_FUNCTION": C.function_name("recommender")}
     for logical in C.TABLES:
         env[f"TABLE_{logical.upper()}"] = C.table_name(logical)
     for logical in C.BUCKETS:

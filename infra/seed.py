@@ -4,7 +4,8 @@
   python infra/seed.py --dry-run   # only print counts
 
 200 students, 40 companies, 30 teachers, 2 responsables, 1 admin, 120 offers,
-100 archived subjects, 3 institutions with templates and settings.
+103 archived subjects (3 of them fixed, for the similar-subject demo), the top 5
+recommendations of every student, 3 institutions with templates and settings.
 Every user has gsiAll = "ALL" (partition key of the Users.allByCreatedAt index).
 Institut C (ETAB3) has no responsable and its department GENIE has no specialty, so the admin
 warnings can be tested: run_config_health opens INSTITUTION_WITHOUT_RESPONSABLE#ETAB3 and
@@ -16,13 +17,16 @@ import pathlib
 import random
 import sys
 import uuid
+from decimal import Decimal
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "lambdas"))
+sys.path.insert(0, str(ROOT))  # algos/
 
 import config as C  # noqa: E402
 from common.auth import hash_password  # noqa: E402
 from common.validate import normalize  # noqa: E402
+from algos.recommend import top_offers  # noqa: E402
 
 PASSWORD = "Test1234!"
 NS = uuid.UUID("6f1c2f4e-0c1d-4a53-9a70-3f4f3c1b2a11")
@@ -42,6 +46,18 @@ DOMAINS = ["Application web", "Pipeline de données", "Plateforme cloud", "Syst�
            "Chatbot"]
 SECTORS = ["de santé", "bancaire", "e-commerce", "logistique", "éducation", "agricole",
            "touristique", "industriel"]
+# Fixed archived subjects: publish an offer with a similar title or description (for instance
+# "Chatbot de support client") and `similar` lists them.
+DEMO_SUBJECTS = [
+    (2024, "Chatbot de support client",
+     "Assistant conversationnel basé sur le traitement du langage naturel pour répondre aux clients",
+     ["chatbot", "nlp", "python"]),
+    (2023, "Plateforme e-commerce avec paiement en ligne",
+     "Boutique en ligne avec panier, paiement et suivi des commandes", ["django", "python", "sql"]),
+    (2025, "Supervision réseau avec alertes",
+     "Tableau de bord de supervision des équipements réseau et des alertes",
+     ["networking", "linux", "supervision"]),
+]
 TEMPLATE = ("CONVENTION DE STAGE\n\nEntre {{etab}}, l'étudiant {{student}} et l'entreprise "
             "{{company}}, pour le sujet « {{subject}} », du {{startDate}} au {{endDate}} "
             "({{durationWeeks}} semaines).")
@@ -108,6 +124,20 @@ def build(password_hash):
             items["SubjectsArchive"].append({
                 "year": year, "subjectId": uid("subject", f"{year}-{n}"),
                 "title": title, "tokens": tokens, "keywords": tokens})
+
+    for n, (year, title, description, keywords) in enumerate(DEMO_SUBJECTS, 1):
+        words = {normalize(k) for k in keywords}
+        items["SubjectsArchive"].append({
+            "year": year, "subjectId": uid("subject", f"demo-{n}"), "title": title,
+            "description": description, "tokens": words, "keywords": words})
+
+    # top 5 of every student, as the recommender Lambda would store them after a profile update
+    students = [u for u in items["Users"] if u["role"] == "ETU"]
+    for student in students:
+        for rec in top_offers(student, items["Offers"]):
+            items["Recommendations"].append({
+                "studentId": student["userId"], "rank": rec["rank"], "offerId": rec["offerId"],
+                "score": Decimal(str(rec["score"])), "computedAt": CREATED})
 
     for etab, name in {**ETABS, **EMPTY_ETABS}.items():
         items["Reference"] += [
