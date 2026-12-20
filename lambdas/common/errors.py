@@ -43,3 +43,13 @@ class Unprocessable(ApiError):
 
 class TooManyRequests(ApiError):
     status, code = 429, "TOO_MANY_REQUESTS"
+
+
+class NotImplementedOperation(ApiError):
+    """A route that exists in the API (and in API Gateway) before its code does."""
+    status, code = 501, "NOT_IMPLEMENTED"
+
+
+class BadGateway(ApiError):
+    """A dependency (Amazon Cognito) failed in a way we cannot map to something more precise."""
+    status, code = 502, "UPSTREAM_ERROR"

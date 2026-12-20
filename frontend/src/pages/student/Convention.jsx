@@ -35,6 +35,7 @@ import {
   saveConventionFields,
   signConvention,
 } from "../../services";
+import { mapConventionError } from "../../lib/conventionErrors";
 
 const trackerSteps = [
   { actorRole: "ETU" },
@@ -111,9 +112,14 @@ export default function Convention() {
       setTouched({});
       setSubmitted(false);
     } catch (loadError) {
+      const mapped = mapConventionError(loadError);
       setError({
-        title: "Impossible de charger la convention",
-        message: loadError?.message || "Veuillez réessayer.",
+        title:
+          mapped.title ||
+          (loadError?.status === 429
+            ? "Trop de tentatives"
+            : "Impossible de charger la convention"),
+        message: mapped.message || "Veuillez réessayer.",
         action: "load",
       });
     } finally {
@@ -131,9 +137,14 @@ export default function Convention() {
       })
       .catch((loadError) => {
         if (!active) return;
+        const mapped = mapConventionError(loadError);
         setError({
-          title: "Impossible de charger la convention",
-          message: loadError?.message || "Veuillez réessayer.",
+          title:
+            mapped.title ||
+            (loadError?.status === 429
+              ? "Trop de tentatives"
+              : "Impossible de charger la convention"),
+          message: mapped.message || "Veuillez réessayer.",
           action: "load",
         });
       })
@@ -195,7 +206,11 @@ export default function Convention() {
       !signatureEvents.some((event) => event.actorRole === "ETU"),
   );
   const canSign = Boolean(
-    studentTurn && liveCompletion.complete && !dirty && !saving && !signing,
+    studentTurn &&
+      convention.completion?.complete === true &&
+      !dirty &&
+      !saving &&
+      !signing,
   );
   const turnMessage = useMemo(() => {
     if (!convention) return "";
@@ -379,14 +394,16 @@ export default function Convention() {
         dirtyFields.map((field) => [field.key, draftValues[field.key] ?? ""]),
       );
       const updated = await saveConventionFields(values);
-      setConvention(updated);
-      setDraftValues(updated.values || {});
+      await loadConvention();
       setFieldErrors({});
       setTouched({});
       setSubmitted(false);
+      window.dispatchEvent(new Event("pfe:convention-data-changed"));
       showToast("Vos informations ont été enregistrées.");
     } catch (saveError) {
-      const serverFields = saveError?.details?.messages || {};
+      const mapped = mapConventionError(saveError);
+      const serverFields =
+        saveError?.details?.fields || saveError?.details?.messages || mapped.fields || {};
       if (Object.keys(serverFields).length) {
         setFieldErrors((current) => ({ ...current, ...serverFields }));
         setTouched((current) => ({
@@ -398,9 +415,10 @@ export default function Convention() {
       }
       setError({
         title: "Impossible d’enregistrer vos informations",
-        message: saveError?.message || "Veuillez vérifier les champs et réessayer.",
+        message: mapped.message || "Veuillez vérifier les champs et réessayer.",
         action: "save",
       });
+      if (mapped.kind === "refetch") await loadConvention();
     } finally {
       setSaving(false);
     }
@@ -412,16 +430,18 @@ export default function Convention() {
     setError(null);
     try {
       const updated = await signConvention(convention.conventionId);
-      setConvention(updated);
-      setDraftValues(updated.values || {});
+      await loadConvention();
       setSignDialogOpen(false);
+      window.dispatchEvent(new Event("pfe:convention-data-changed"));
       showToast("Convention signée électroniquement.");
     } catch (signError) {
+      const mapped = mapConventionError(signError);
       setError({
         title: "Impossible de signer la convention",
-        message: signError?.message || "Veuillez réessayer.",
+        message: mapped.message || "Veuillez réessayer.",
         action: "sign",
       });
+      if (mapped.kind === "refetch") await loadConvention();
     } finally {
       setSigning(false);
     }
@@ -434,18 +454,20 @@ export default function Convention() {
       const updated = await requestStudentConventionModification(
         convention.conventionId,
       );
-      setConvention(updated);
-      setDraftValues(updated.values || {});
+      await loadConvention();
       setFieldErrors({});
       setTouched({});
       setModificationDialogOpen(false);
+      window.dispatchEvent(new Event("pfe:convention-data-changed"));
       showToast("La convention repasse en brouillon. Les signatures ont été annulées.");
     } catch (modificationError) {
+      const mapped = mapConventionError(modificationError);
       setError({
         title: "Impossible de demander une modification",
-        message: modificationError?.message || "Veuillez réessayer.",
+        message: mapped.message || "Veuillez réessayer.",
         action: "modify",
       });
+      if (mapped.kind === "refetch") await loadConvention();
     } finally {
       setModifying(false);
     }
@@ -457,10 +479,14 @@ export default function Convention() {
       try {
         const result = await getConventionPdfUrl(convention.conventionId);
         window.open(result.url, "_blank", "noopener,noreferrer");
+        if (result.kind === "PREVIEW") {
+          showToast("Aperçu non signé");
+        }
       } catch (downloadError) {
+        const mapped = mapConventionError(downloadError);
         setError({
           title: "Impossible de préparer le téléchargement",
-          message: downloadError?.message || "Veuillez réessayer.",
+          message: mapped.message || "Veuillez réessayer.",
           action: "download",
         });
       }
@@ -562,7 +588,7 @@ export default function Convention() {
         subtitle="Complétez, vérifiez et suivez votre convention de stage."
         action={<StatusBadge status={convention.state} />}
       />
-      <ConventionTracker doneSteps={trackerDone} waitingFor={waitingFor} />
+      <ConventionTracker doneSteps={trackerDone} waitingFor={waitingFor} state={convention.state} />
 
       <NextStepCard next={studentNextStep} onAction={handleNextStep} />
       <CompletionMeters

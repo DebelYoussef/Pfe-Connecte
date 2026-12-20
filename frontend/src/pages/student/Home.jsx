@@ -88,6 +88,13 @@ function stateHeadline(data) {
 function daysUntil(date) {
   return Math.max(0, Math.ceil((new Date(date) - new Date()) / 86400000));
 }
+function formatDate(date) {
+  if (!date) return "";
+  const value = new Date(`${date}T00:00:00`);
+  return Number.isNaN(value.getTime())
+    ? ""
+    : new Intl.DateTimeFormat("fr-FR", { dateStyle: "long" }).format(value);
+}
 export default function Home() {
   const [data, setData] = useState(null);
   const [error, setError] = useState(null);
@@ -333,10 +340,10 @@ export default function Home() {
               <p className="empty-state">Votre espace est à jour.</p>
             )}
           </section>
-          {data.deadline.deadlineEnabled && (
+          {data.deadline.deadlineEnabled && data.deadline.deadline && (
             <section className="deadline-card">
               <p>Échéance du PFE</p>
-              <strong>15 février 2027</strong>
+              <strong>{formatDate(data.deadline.deadline)}</strong>
               <span>{daysUntil(data.deadline.deadline)} jours restants</span>
             </section>
           )}

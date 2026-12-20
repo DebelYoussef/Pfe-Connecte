@@ -1,4 +1,4 @@
-"""notifications Lambda: list the caller's in-app notifications and mark one as read.
+"""notifications Lambda: list the caller's in-app notifications, mark one or all as read.
 
 Table Notifications: PK userId, SK sk = "<createdAt>#<id>" (docs/schema.md 4.9).
 Open to every authenticated role (x-roles: []). Query and UpdateItem only, never a Scan.
@@ -114,6 +114,46 @@ def mark_read(req):
             raise NotFound("Notification not found")
         raise
     return public_notification(res["Attributes"])
+
+
+# ------------------------------------------------------------- mark all read
+@router.route("POST /v1/notifications/read-all")
+def mark_all_read(req):
+    """Query the caller's partition for the unread items (all pages), then one conditional
+    UpdateItem per item. A lost race counts as 0, so a second call returns {"updated": 0}."""
+    tbl = table("notifications")
+    kwargs = {
+        "KeyConditionExpression": "userId = :u",
+        "FilterExpression": "#r = :f",
+        "ExpressionAttributeNames": {"#r": "read"},
+        "ExpressionAttributeValues": {":u": req.user_id, ":f": False},
+        "ProjectionExpression": "sk",
+        "ConsistentRead": True,
+    }
+    unread = []
+    while True:
+        res = tbl.query(**kwargs)
+        unread.extend(item["sk"] for item in res.get("Items", []))
+        if not res.get("LastEvaluatedKey"):
+            break
+        kwargs["ExclusiveStartKey"] = res["LastEvaluatedKey"]
+
+    updated = 0
+    for sk in unread:
+        try:
+            tbl.update_item(
+                Key={"userId": req.user_id, "sk": sk},
+                UpdateExpression="SET #r = :t",
+                ConditionExpression="#r = :f",
+                ExpressionAttributeNames={"#r": "read"},
+                ExpressionAttributeValues={":t": True, ":f": False},
+            )
+            updated += 1
+        except ClientError as err:
+            if err.response["Error"]["Code"] != "ConditionalCheckFailedException":
+                raise
+    req.log.info("notifications_read_all", userId=req.user_id, updated=updated)
+    return {"updated": updated}
 
 
 handler = router.handle

@@ -4,8 +4,7 @@ import sys
 import boto3
 import pytest
 
-from conftest import C, INFRA, load_handler
-from common import auth as authlib
+from support import C, INFRA, calls, ddb, load_handler, stack
 
 handler_mod = load_handler("config_health_handler", "config_health")
 sys.path.insert(0, str(INFRA))
@@ -14,7 +13,7 @@ import seed  # noqa: E402
 
 @pytest.fixture
 def seeded(ddb, calls):
-    items, _ = seed.build(authlib.hash_password("x", iterations=1))
+    items, _ = seed.build()
     res = boto3.resource("dynamodb", region_name="us-east-1")
     for logical in ("Users", "Reference"):
         with res.Table(C.table_name(logical)).batch_writer() as batch:
@@ -34,7 +33,7 @@ def notif_count(ddb, user_id):
 
 
 def test_scheduled_run_opens_the_two_seed_issues_once(seeded, capsys):
-    admin_id = [u for u in seed.build("h")[0]["Users"] if u["role"] == "ADM"][0]["userId"]
+    admin_id = [u for u in seed.build()[0]["Users"] if u["role"] == "ADM"][0]["userId"]
     first = handler_mod.handler(EVENTBRIDGE, None)
     assert first["opened"] == ["DEPARTMENT_WITHOUT_SPECIALTY#ETAB3#GENIE",
                                "INSTITUTION_WITHOUT_RESPONSABLE#ETAB3"]
@@ -123,8 +122,8 @@ def test_ensure_schedule_denied_prints_hint_and_does_not_fail(deploy_mod, monkey
     assert "aws lambda invoke --function-name pfe-connect-config_health out.json" in out
 
 
-def test_lambda_env_carries_the_config_health_function(deploy_mod, tmp_path, monkeypatch):
-    monkeypatch.setattr(deploy_mod, "SECRETS", tmp_path / "secrets.json")
+def test_lambda_env_carries_the_config_health_function(deploy_mod, monkeypatch):
+    monkeypatch.setattr(deploy_mod, "cognito_environment", lambda: {})
     env = deploy_mod.lambda_env()["Variables"]
     assert env["CONFIG_HEALTH_FUNCTION"] == "pfe-connect-config_health"
     assert env["TABLE_NOTIFICATIONS"] == "pfe-connect-Notifications"

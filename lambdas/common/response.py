@@ -7,8 +7,8 @@ import json
 import os
 import traceback
 
-from .auth import check_role, get_claims
-from .errors import ApiError, BadRequest, NotFound
+from .auth import build_claims, check_role, jwt_claims, resolve_profile
+from .errors import ApiError, BadRequest, Forbidden, NotFound
 from .log import get_logger
 
 
@@ -24,7 +24,7 @@ def respond(status, body=None):
     return {
         "statusCode": status,
         "headers": {"Content-Type": "application/json", **cors_headers()},
-        "body": json.dumps(body if body is not None else {}, default=str),
+        "body": "" if status == 204 else json.dumps(body if body is not None else {}, default=str),
     }
 
 
@@ -43,17 +43,44 @@ class Request:
         self.path_params = event.get("pathParameters") or {}
         self.query = event.get("queryStringParameters") or {}
         self.log = get_logger(self.request_id)
+        self._jwt = None
         self._claims = None
+        self.has_profile = False
 
     @property
-    def claims(self):
+    def jwt(self):
+        """Raw claims of the Cognito ID token, as validated by API Gateway (401 when absent)."""
+        if self._jwt is None:
+            self._jwt = jwt_claims(self.event)
+        return self._jwt
+
+    def resolve(self, allow_no_profile=False):
+        """Claims + identity resolution (Users by sub, ALIAS, verified-e-mail link; see common/auth.py).
+        403 PROFILE_REQUIRED when nothing resolves, unless allowed."""
         if self._claims is None:
-            self._claims = get_claims(self.event)
+            profile = resolve_profile(self.jwt, self.log)
+            if profile is None and not allow_no_profile:
+                raise Forbidden("Complete your profile", code="PROFILE_REQUIRED")
+            self.has_profile = profile is not None
+            self._claims = build_claims(self.jwt, profile)
         return self._claims
 
     @property
+    def claims(self):
+        return self.resolve()
+
+    @property
     def user_id(self):
-        return self.claims["sub"]
+        """The RESOLVED userId (the native account's sub), never the token sub."""
+        claims = self.claims
+        if not self.has_profile:
+            raise Forbidden("Complete your profile", code="PROFILE_REQUIRED")
+        return claims["sub"]
+
+    @property
+    def new_user_id(self):
+        """The userId a NEW profile gets (complete-profile only): the sub of the caller's own account."""
+        return self.jwt["sub"]
 
     @property
     def role(self):
@@ -84,9 +111,11 @@ class Router:
     def __init__(self):
         self._routes = {}
 
-    def route(self, key, roles=None, public=False):
+    def route(self, key, roles=None, public=False, allow_no_profile=False):
+        """public: no claims needed. allow_no_profile: a valid token that resolves to no Users item is
+        accepted (GET /v1/me and POST /v1/auth/complete-profile only)."""
         def decorator(fn):
-            self._routes[key] = (fn, roles, public)
+            self._routes[key] = (fn, roles, public, allow_no_profile)
             return fn
         return decorator
 
@@ -96,9 +125,9 @@ class Router:
             entry = self._routes.get(event.get("routeKey"))
             if not entry:
                 raise NotFound("Route not found")
-            fn, roles, public = entry
+            fn, roles, public, allow_no_profile = entry
             if not public:
-                check_role(req.claims, roles)
+                check_role(req.resolve(allow_no_profile), roles)
             result = fn(req)
             status, body = result if isinstance(result, tuple) else (200, result)
             return respond(status, body)

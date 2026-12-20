@@ -1,6 +1,6 @@
 import { Lock, LogOut, Menu } from "lucide-react";
 import { useEffect, useState } from "react";
-import { Link, NavLink, Outlet, useNavigate } from "react-router-dom";
+import { Link, NavLink, Outlet } from "react-router-dom";
 import { getUser, logout } from "../../auth";
 import { NotificationsProvider, useNotifications } from "../../context/NotificationsContext";
 import NotificationBell from "../NotificationBell";
@@ -8,6 +8,7 @@ import ConfirmDialog from "../ui/ConfirmDialog";
 import IconButton from "../ui/IconButton";
 import ThemeToggle from "../ThemeToggle";
 import Breadcrumbs from "../ui/Breadcrumbs";
+import ErrorBanner from "../ErrorBanner";
 
 function initialsFor(user) {
   return (
@@ -27,11 +28,11 @@ function ShellContent({
   navItems,
   profilePath,
   notificationRouteMap,
+  errorBanner,
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [logoutOpen, setLogoutOpen] = useState(false);
   const [user, setUser] = useState(() => getUser() || {});
-  const navigate = useNavigate();
   const fullName =
     [user.firstName, user.lastName].filter(Boolean).join(" ") ||
     user.email ||
@@ -49,9 +50,8 @@ function ShellContent({
   }, []);
 
   function confirmLogout() {
-    logout();
     setLogoutOpen(false);
-    navigate("/login", { replace: true });
+    void logout();
   }
 
   return (
@@ -74,8 +74,18 @@ function ShellContent({
               locked = false,
               lockedTooltip,
             }) => {
-              const badgeValue =
-                badge === "unread" ? notifications?.unreadCount : badge;
+              const isUnreadBadge = badge === "unread";
+              const badgeValue = isUnreadBadge
+                ? notifications?.unreadCount
+                  ? `${notifications.unreadCount}${notifications.hasMore ? "+" : ""}`
+                  : 0
+                : badge;
+              const hasBadge = typeof badgeValue === "string"
+                ? badgeValue.length > 0
+                : badgeValue > 0;
+              const badgeLabel = typeof badgeValue === "number" && badgeValue > 99
+                ? "99+"
+                : badgeValue;
               return (
                 <NavLink
                   key={to}
@@ -91,11 +101,7 @@ function ShellContent({
                 >
                   {Icon && <Icon size={18} />}
                   <span className="student-nav-label">{label}</span>
-                  {badgeValue > 0 && (
-                    <span className="nav-badge">
-                      {badgeValue > 99 ? "99+" : badgeValue}
-                    </span>
-                  )}
+                  {hasBadge && <span className="nav-badge">{badgeLabel}</span>}
                   {locked && <Lock className="nav-lock" size={13} />}
                 </NavLink>
               );
@@ -162,6 +168,7 @@ function ShellContent({
           </div>
         </header>
         <main className="student-content">
+          {errorBanner && <ErrorBanner {...errorBanner} />}
           <Outlet context={{ notificationRouteMap, homePath: basePath }} />
         </main>
       </div>
@@ -183,6 +190,7 @@ export default function AppShell({
   profilePath,
   notificationRouteMap,
   notificationService,
+  errorBanner,
 }) {
   return (
     <NotificationsProvider service={notificationService}>
@@ -191,6 +199,7 @@ export default function AppShell({
         navItems={navItems}
         profilePath={profilePath}
         notificationRouteMap={notificationRouteMap}
+        errorBanner={errorBanner}
       />
     </NotificationsProvider>
   );

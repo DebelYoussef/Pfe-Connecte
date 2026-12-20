@@ -6,32 +6,36 @@ import {
   UsersRound,
 } from "lucide-react";
 import { useState } from "react";
-import { Link, NavLink, Outlet, useNavigate } from "react-router-dom";
+import { Link, NavLink, Outlet } from "react-router-dom";
 import { getUser, logout } from "../../auth";
 import { AdminOverviewProvider, useAdminOverview } from "../../context/AdminOverviewContext";
 import { NotificationsProvider, useNotifications } from "../../context/NotificationsContext";
+import {
+  listAdminNotifications,
+  markAdminNotificationRead,
+  markAllAdminNotificationsRead,
+} from "../../services.admin";
+import { notificationRouteMaps } from "../../lib/notificationRouting";
 import ConfirmDialog from "../ui/ConfirmDialog";
 import IconButton from "../ui/IconButton";
 import NotificationBell from "../NotificationBell";
 import ThemeToggle from "../ThemeToggle";
 import Breadcrumbs from "../ui/Breadcrumbs";
 
-const notificationRouteMap = {
-  INSTITUTION: "/admin/etablissements/{refId}",
-  USER: "/admin/comptes",
-  CONVENTION: "/admin/etablissements",
+const notificationService = {
+  listNotifications: listAdminNotifications,
+  markNotificationRead: markAdminNotificationRead,
+  markAllRead: markAllAdminNotificationsRead,
 };
 
 function AdminShell() {
   const [logoutOpen, setLogoutOpen] = useState(false);
   const user = getUser() || {};
-  const navigate = useNavigate();
   const { overview } = useAdminOverview();
-  const { unreadCount } = useNotifications();
+  const { unreadCount, hasMore } = useNotifications();
 
   function confirmLogout() {
-    logout();
-    navigate("/login", { replace: true });
+    void logout();
   }
 
   const links = [
@@ -47,7 +51,7 @@ function AdminShell() {
       to: "/admin/notifications",
       label: "Notifications",
       icon: Bell,
-      badge: unreadCount,
+      badge: unreadCount ? `${unreadCount}${hasMore ? "+" : ""}` : 0,
     },
   ];
 
@@ -74,7 +78,11 @@ function AdminShell() {
             >
               <Icon size={18} />
               <span className="student-nav-label">{label}</span>
-              {badge > 0 && <span className="nav-badge">{badge > 99 ? "99+" : badge}</span>}
+              {(typeof badge === "string" ? Boolean(badge) : badge > 0) && (
+                <span className="nav-badge">
+                  {typeof badge === "number" && badge > 99 ? "99+" : badge}
+                </span>
+              )}
               {to === "/admin/etablissements" && badge === 0 && overview && (
                 <span className="nav-badge">0</span>
               )}
@@ -106,7 +114,7 @@ function AdminShell() {
           <Breadcrumbs />
           <div className="topbar-actions">
             <NotificationBell
-              notificationRouteMap={notificationRouteMap}
+              notificationRouteMap={notificationRouteMaps.ADM}
               notificationsPath="/admin/notifications"
               homePath="/admin"
             />
@@ -114,7 +122,7 @@ function AdminShell() {
           </div>
         </header>
         <main className="student-content">
-          <Outlet context={{ notificationRouteMap, homePath: "/admin" }} />
+          <Outlet context={{ notificationRouteMap: notificationRouteMaps.ADM, homePath: "/admin" }} />
         </main>
       </div>
       <ConfirmDialog
@@ -132,7 +140,7 @@ function AdminShell() {
 export default function AdminLayout() {
   return (
     <AdminOverviewProvider>
-      <NotificationsProvider autoRefresh>
+      <NotificationsProvider service={notificationService}>
         <AdminShell />
       </NotificationsProvider>
     </AdminOverviewProvider>

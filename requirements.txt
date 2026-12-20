@@ -1,5 +1,8 @@
 boto3
 pytest
 pyyaml
-moto[dynamodb]
+moto[dynamodb,cognitoidp]
 pyyaml
+# tests only; Lambda gets them from the layer
+reportlab==5.0.1
+pillow==12.2.0

@@ -8,9 +8,11 @@ import { useNotifications } from "../../context/NotificationsContext";
 import { getUser } from "../../auth";
 import { etabName } from "../../lib/conventionDocument";
 import {
-  getBlockedCount,
-  getDraftCount,
-  getToSignConventions,
+  fetchAllResponsibleConventions,
+  getResponsibleConventionCounts,
+} from "../../lib/responsableConventionSummary";
+import { mapConventionError } from "../../lib/conventionErrors";
+import {
   getDeadlineSettings,
   getWithoutSupervisorCount,
   listConventions,
@@ -27,6 +29,7 @@ function formatDate(value) {
 export default function ResponsableHome() {
   const user = getUser() || {};
   const [items, setItems] = useState([]);
+  const [supervisionItems, setSupervisionItems] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [deadline, setDeadline] = useState(null);
@@ -36,19 +39,37 @@ export default function ResponsableHome() {
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
-    try {
-      const [result, deadlineResult] = await Promise.all([
-        listConventions({ limit: 100 }),
-        getDeadlineSettings(),
-      ]);
-      setItems(result.items);
-      setDeadline(deadlineResult);
-      setCurrentTime(Date.now());
-    } catch (loadError) {
-      setError(loadError);
-    } finally {
-      setLoading(false);
+    const [conventionsResult, deadlineResult, supervisionResult] = await Promise.allSettled([
+      fetchAllResponsibleConventions(listConventions),
+      getDeadlineSettings(),
+      // NEEDS BACKEND: the supervision-dependent list intentionally stays on the mock path.
+      fetchAllResponsibleConventions(listConventions, { withoutSupervisor: true }),
+    ]);
+    const errors = [];
+    if (conventionsResult.status === "fulfilled") {
+      setItems(conventionsResult.value);
+    } else {
+      errors.push(conventionsResult.reason);
     }
+    if (deadlineResult.status === "fulfilled") {
+      setDeadline(deadlineResult.value);
+      setCurrentTime(Date.now());
+    } else {
+      errors.push(deadlineResult.reason);
+    }
+    if (supervisionResult.status === "fulfilled") {
+      setSupervisionItems(supervisionResult.value);
+    } else {
+      errors.push(supervisionResult.reason);
+    }
+    if (errors.length) {
+      setError({
+        message: errors
+          .map((loadError) => mapConventionError(loadError).message)
+          .join(" · "),
+      });
+    }
+    setLoading(false);
   }, []);
 
   useEffect(() => {
@@ -66,14 +87,20 @@ export default function ResponsableHome() {
     };
   }, [load]);
 
-  const toSign = getToSignConventions(items);
-  const withoutSupervisorCount = getWithoutSupervisorCount(items);
-  const blockedCount = getBlockedCount(items);
-  const draftCount = getDraftCount(items);
+  const conventionCounts = getResponsibleConventionCounts(items);
+  const toSign = items.filter(
+    (item) =>
+      item.state === "SIGNED_COMPANY" &&
+      item.currentActorId === `RESP#${item.etab}`,
+  );
+  // NEEDS BACKEND: student/supervisor assignments remain mock-backed.
+  const withoutSupervisorCount = getWithoutSupervisorCount(supervisionItems);
+  const blockedCount = conventionCounts.blocked;
+  const draftCount = conventionCounts.toCorrect;
   const attentionCards = [
-    { label: "Conventions à signer", count: toSign.length, line: "Signature finale des conventions", icon: FileSignature, to: "/responsable/conventions" },
+    { label: "Conventions à signer", count: conventionCounts.toSign, line: "Signature finale des conventions", icon: FileSignature, to: "/responsable/conventions" },
     { label: "Étudiants sans encadrant", count: withoutSupervisorCount, line: "Choisir un enseignant pour l’encadrement", icon: GraduationCap, to: "/responsable/encadrement" },
-    { label: "Conventions bloquées depuis plus de 5 jours", count: blockedCount, line: "Reprendre les dossiers en attente", icon: TriangleAlert, to: "/responsable/conventions" },
+    { label: "Conventions bloquées dans la file responsable", count: blockedCount, line: "Reprendre les dossiers en attente", icon: TriangleAlert, to: "/responsable/conventions" },
     { label: "Conventions à corriger", count: draftCount, line: "Corriger puis remettre les brouillons", icon: FileSignature, to: "/responsable/conventions" },
   ].filter((card) => card.count > 0);
 

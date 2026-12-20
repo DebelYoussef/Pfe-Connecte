@@ -2,10 +2,56 @@ openapi: 3.0.3
 info:
   title: PFE Connect API
   version: 1.0.0
-  description: >-
+  description: |-
     REST API of PFE Connect (university internship and final-year project management).
     Serverless on AWS (API Gateway + Lambda + DynamoDB + S3), region us-east-1.
     Contract frozen with schema.md (contract-v1). Roles are enforced server-side in the Lambdas.
+
+    ## Authentication (Amazon Cognito)
+
+    Identity is held by an Amazon Cognito user pool (e-mail, password, verified e-mail, `sub`). The ROLE,
+    the institution (`etab`) and the profile stay in the `Users` table, keyed by `userId` = the Cognito
+    `sub`. Role and `etab` are NEVER token claims: the Lambdas resolve them from `Users` by `sub` (the
+    lookup may be cached for about 60 seconds per container).
+
+    - Bearer token: the Cognito **ID token** (60 minutes), sent as `Authorization: Bearer <token>`. The
+      field is still named `token` in `AuthResponse`.
+    - API Gateway validates it with a JWT authorizer (issuer = the user pool, audience = the app client)
+      on every route except the public ones (`security: []`): health, login, signup, confirm,
+      resend-code, auth config, verify and the three reference lists.
+    - An authorizer rejection (missing, malformed, expired or wrongly signed token) is produced by API
+      Gateway: status 401 and the body `{ "message": "Unauthorized" }`, NOT the standard error format.
+      Clients must rely on the status code. The 401 errors produced by our own Lambdas keep the format
+      `{ error: { code, message, details, requestId } }`. Stage throttling of the public auth routes is also
+      produced by API Gateway (429 with the body `{ "message": "Too Many Requests" }`): rely on the status.
+    - A valid token whose `sub` has no `Users` item gets 403 `PROFILE_REQUIRED` on every route except
+      `GET /v1/me` (also 403 `PROFILE_REQUIRED`, with `details` { email, firstName, lastName } taken from
+      the token claims, to prefill the form) and `POST /v1/auth/complete-profile`.
+
+    Password sign-up: `POST /v1/auth/signup` (202, code sent by e-mail) then `POST /v1/auth/confirm`
+    (200), then `POST /v1/auth/login` with the password kept in memory (200, `token`). Use
+    `POST /v1/auth/resend-code` if the code is lost. RESP and ADM accounts are created by an
+    administrator, who gives the password.
+
+    Sign in with Google (browser against the Cognito hosted UI, authorization code with PKCE; there is
+    NO backend endpoint for the code exchange):
+    1. `GET /v1/auth/config` gives `clientId`, `hostedUiDomain`, `googleEnabled` and `callbackPath`
+       (`/auth/callback`). Show the Google button only when `googleEnabled` is true.
+    2. The browser creates a PKCE `code_verifier`, its S256 `code_challenge` and a `state`, keeps the
+       verifier and the state, and redirects to
+       `https://{hostedUiDomain}/oauth2/authorize` with `response_type=code`, `client_id`,
+       `redirect_uri={PUBLIC_APP_URL}/auth/callback`, `scope=openid email profile`,
+       `identity_provider=Google`, `code_challenge`, `code_challenge_method=S256` and `state`.
+    3. Google, then Cognito, redirect to `{PUBLIC_APP_URL}/auth/callback?code=...&state=...`. The page
+       checks `state`, then calls `POST https://{hostedUiDomain}/oauth2/token` (form-encoded:
+       `grant_type=authorization_code`, `client_id`, `code`, `redirect_uri`, `code_verifier`) and keeps
+       the returned `id_token` as the bearer token.
+    4. The frontend calls `GET /v1/me`. 200: signed in. 403 `PROFILE_REQUIRED`: show the complete-profile
+       page prefilled from `details`, then `POST /v1/auth/complete-profile` (201) and `GET /v1/me`.
+    5. Sign-out: `https://{hostedUiDomain}/logout?client_id={clientId}&logout_uri={PUBLIC_APP_URL}/login`.
+
+    An e-mail used by a password account cannot be reused by a Google sign-in (409 `EMAIL_TAKEN` at
+    `complete-profile`: sign in with the password). There is no change-password or reset-password feature.
 servers:
   - url: https://{apiId}.execute-api.us-east-1.amazonaws.com
     description: API Gateway (paths already include the /v1 prefix)
@@ -49,8 +95,25 @@ paths:
     post:
       tags: [Auth]
       operationId: signup
-      summary: Create an account (ETU, ENT or ENS only)
-      description: RESP and ADM accounts are created by an administrator or by the seed script.
+      summary: Start an account creation (ETU, ENT or ENS only); an e-mail code confirms it
+      description: |-
+        RESP and ADM accounts are created by an administrator or by the seed script.
+
+        The account is NOT usable after this call. The server validates the whole payload, stores a
+        `PENDING_SIGNUP` record (profile data WITHOUT the password, 24 hours, schema.md 4.12) and calls
+        Cognito SignUp: Cognito sends a 6-digit code to the e-mail address (default Cognito sender, about
+        50 e-mails per day for the whole deployment). The response carries NO token. The client then calls
+        `POST /v1/auth/confirm`; the Users item is created there.
+
+        Existing e-mail address:
+        - an address that already has a confirmed account (a `Reference` `EMAIL` item exists) returns
+          409 `EMAIL_TAKEN`;
+        - an address whose Cognito account exists but is NOT confirmed (or is confirmed but never got a
+          profile) is REPLACED: that Cognito user is deleted and the signup restarts with the new data and
+          the new password. The answer is still 202.
+
+        Errors from Cognito: throttling or e-mail quota reached is 429 `TOO_MANY_REQUESTS`; any other
+        failure is 502 `UPSTREAM_ERROR`. Public route, throttled at the stage (schema.md section 14).
       x-lambda: auth
       x-roles: public
       security: []
@@ -60,25 +123,130 @@ paths:
           application/json:
             schema: {$ref: '#/components/schemas/SignupRequest'}
       responses:
-        '201':
-          description: Account created
+        '202':
+          description: Confirmation code sent, account pending
           content:
             application/json:
-              schema: {$ref: '#/components/schemas/AuthResponse'}
+              schema: {$ref: '#/components/schemas/SignupPending'}
         '400': {$ref: '#/components/responses/BadRequest'}
         '409':
-          description: Email already used (code EMAIL_TAKEN)
+          description: Email already used by a confirmed account (code EMAIL_TAKEN)
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Error'}
               example:
                 error: {code: EMAIL_TAKEN, message: Email already registered, details: {}, requestId: 6f1c2e0a-0000-4000-8000-000000000000}
+        '429':
+          description: Cognito throttling or e-mail quota reached (code TOO_MANY_REQUESTS)
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+              example:
+                error: {code: TOO_MANY_REQUESTS, message: Too many requests; try again later, details: {}, requestId: 6f1c2e0a-0000-4000-8000-000000000000}
+        '502': {$ref: '#/components/responses/UpstreamError'}
+
+  /v1/auth/confirm:
+    post:
+      tags: [Auth]
+      operationId: confirmSignup
+      summary: Confirm the e-mail address with the 6-digit code and create the profile
+      description: |-
+        Confirms the Cognito user, then creates the `Users` item (`userId` = Cognito `sub`, `status` and
+        fields as before, `authProvider` = `PASSWORD`) and the `Reference` `EMAIL` item in ONE transaction,
+        and deletes the `PENDING_SIGNUP` record. The response carries NO token: the frontend then calls
+        `POST /v1/auth/login` with the password it kept in memory.
+
+        A pending record whose `ttl` is in the past counts as absent (DynamoDB TTL deletes late).
+        The operation can be retried after a failure between the Cognito confirmation and the
+        transaction: if Cognito reports the user as already confirmed and the pending record still
+        exists, the server skips the Cognito call and runs the transaction. If the transaction fails
+        because the e-mail now has an `EMAIL` item (for example a Google profile was completed in the
+        meantime), the confirmed Cognito user and the pending record are deleted and the answer is 409
+        `EMAIL_TAKEN`.
+      x-lambda: auth
+      x-roles: public
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ConfirmRequest'}
+      responses:
+        '200':
+          description: E-mail confirmed, profile created
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ConfirmResponse'}
+        '400':
+          description: Malformed body (VALIDATION_ERROR), wrong code (INVALID_CODE) or expired code (CODE_EXPIRED)
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+              example:
+                error: {code: INVALID_CODE, message: Invalid confirmation code, details: {}, requestId: 6f1c2e0a-0000-4000-8000-000000000000}
+        '409':
+          description: >-
+            No pending signup for this e-mail, expired or already used: restart the signup (code
+            SIGNUP_EXPIRED); or the e-mail was taken meanwhile (code EMAIL_TAKEN)
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+              example:
+                error: {code: SIGNUP_EXPIRED, message: Signup expired; start again, details: {}, requestId: 6f1c2e0a-0000-4000-8000-000000000000}
+        '429':
+          description: Too many attempts or Cognito throttling (code TOO_MANY_REQUESTS)
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '502': {$ref: '#/components/responses/UpstreamError'}
+
+  /v1/auth/resend-code:
+    post:
+      tags: [Auth]
+      operationId: resendConfirmationCode
+      summary: Send the confirmation code again
+      description: |-
+        Always answers 202 with the same body, whether or not the e-mail has a pending signup (no
+        e-mail enumeration). A code is sent only when a non-expired `PENDING_SIGNUP` exists and its Cognito
+        user is unconfirmed. 429 `TOO_MANY_REQUESTS` when called too often (stage throttling and Cognito
+        limits; this one status is not hidden). Counts against the default Cognito e-mail quota.
+      x-lambda: auth
+      x-roles: public
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ResendCodeRequest'}
+      responses:
+        '202':
+          description: Accepted (a code is sent only if a signup is pending)
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ResendCodeResponse'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '429':
+          description: Called too often (code TOO_MANY_REQUESTS)
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
 
   /v1/auth/login:
     post:
       tags: [Auth]
       operationId: login
-      summary: Log in and obtain a JWT (HS256, 60 minutes)
+      summary: Log in with e-mail and password and obtain the Cognito ID token (60 minutes)
+      description: |-
+        The server authenticates through Cognito (`USER_PASSWORD_AUTH`) and returns the Cognito ID token
+        in `token`. Use it as the bearer token. No refresh token is returned.
+
+        Errors:
+        - 401 `UNAUTHORIZED`, message "Invalid credentials": unknown e-mail OR wrong password (same
+          answer, no enumeration). This 401 is on a public route: it is not an expired session.
+        - 403 `EMAIL_NOT_CONFIRMED` (`details.email`): the password is right but the e-mail is not confirmed.
+        - 403 `PROFILE_REQUIRED`: the account has no `Users` item (signup never completed: restart it).
+        - 429 `TOO_MANY_ATTEMPTS`: Cognito locked the account temporarily after repeated failures.
+        - 502 `UPSTREAM_ERROR`: any other Cognito failure.
       x-lambda: auth
       x-roles: public
       security: []
@@ -94,13 +262,106 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/AuthResponse'}
         '400': {$ref: '#/components/responses/BadRequest'}
+        '401':
+          description: Invalid credentials (code UNAUTHORIZED)
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+              example:
+                error: {code: UNAUTHORIZED, message: Invalid credentials, details: {}, requestId: 6f1c2e0a-0000-4000-8000-000000000000}
+        '403':
+          description: E-mail not confirmed (EMAIL_NOT_CONFIRMED, details.email) or no profile (PROFILE_REQUIRED)
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+              example:
+                error: {code: EMAIL_NOT_CONFIRMED, message: E-mail address not confirmed, details: {email: jane@example.com}, requestId: 6f1c2e0a-0000-4000-8000-000000000000}
+        '429':
+          description: Account temporarily locked after repeated failures (code TOO_MANY_ATTEMPTS)
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+              example:
+                error: {code: TOO_MANY_ATTEMPTS, message: Too many attempts; try again later, details: {}, requestId: 6f1c2e0a-0000-4000-8000-000000000000}
+        '502': {$ref: '#/components/responses/UpstreamError'}
+
+  /v1/auth/config:
+    get:
+      tags: [Auth]
+      operationId: getAuthConfig
+      summary: Public authentication settings for the frontend
+      description: >-
+        Lets the frontend run with no configuration other than the API URL. Never returns a secret or the
+        user pool id.
+      x-lambda: auth
+      x-roles: public
+      security: []
+      responses:
+        '200':
+          description: Authentication settings
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AuthConfig'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+
+  /v1/auth/complete-profile:
+    post:
+      tags: [Auth]
+      operationId: completeProfile
+      summary: Create the profile of a Cognito account that has none (first Google sign-in)
+      description: |-
+        Authenticated with a valid Cognito ID token whose `sub` has no `Users` item yet (the only route,
+        with GET /v1/me, that accepts such a token). The body is the role-specific signup body WITHOUT
+        `email` and `password` (sending either is a 400 `VALIDATION_ERROR`). The e-mail comes from the
+        token and its `email_verified` claim must be true (else 403 `EMAIL_NOT_VERIFIED`).
+
+        Only `ETU`, `ENT` and `ENS` are allowed: a body with role `RESP` or `ADM` is refused with 403
+        `ROLE_NOT_ALLOWED`, before any other validation. Creates the `Users` item (`userId` = `sub`,
+        `authProvider` = `GOOGLE`) and the `Reference` `EMAIL` item in ONE transaction.
+
+        Errors: 409 `PROFILE_EXISTS` (the `sub` already has a profile), 409 `EMAIL_TAKEN` (another
+        account already uses this e-mail: the message tells the user to sign in with their password),
+        400 `VALIDATION_ERROR` with `details.fields`.
+      x-lambda: auth
+      x-roles: no-profile
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CompleteProfileRequest'}
+      responses:
+        '201':
+          description: Profile created
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CompleteProfileResponse'}
+        '400': {$ref: '#/components/responses/BadRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
+        '403':
+          description: Role not allowed (ROLE_NOT_ALLOWED) or e-mail not verified in the token (EMAIL_NOT_VERIFIED)
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+              example:
+                error: {code: ROLE_NOT_ALLOWED, message: This role cannot be self-assigned, details: {}, requestId: 6f1c2e0a-0000-4000-8000-000000000000}
+        '409':
+          description: Profile already exists (PROFILE_EXISTS) or e-mail used by another account (EMAIL_TAKEN)
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+              example:
+                error: {code: EMAIL_TAKEN, message: 'This e-mail already has an account: sign in with your password', details: {}, requestId: 6f1c2e0a-0000-4000-8000-000000000000}
 
   /v1/me:
     get:
       tags: [Auth]
       operationId: getMe
       summary: Get the caller's profile
+      description: |-
+        Also the post-login probe of the Google flow: 200 means signed in; 403 `PROFILE_REQUIRED` means the
+        token is valid but the `sub` has no `Users` item (show the complete-profile page). In that case
+        `details` = { email, firstName, lastName } taken from the token claims (empty strings when a claim
+        is absent).
       x-lambda: auth
       x-roles: []
       responses:
@@ -110,11 +371,42 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/User'}
         '401': {$ref: '#/components/responses/Unauthorized'}
+        '403':
+          description: Valid token but no profile yet (code PROFILE_REQUIRED, details { email, firstName, lastName })
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+              example:
+                error: {code: PROFILE_REQUIRED, message: Complete your profile, details: {email: jane@example.com, firstName: Jane, lastName: Doe}, requestId: 6f1c2e0a-0000-4000-8000-000000000000}
     put:
       tags: [Auth]
       operationId: updateMe
       summary: Update the caller's profile
-      description: Student fields (department, specialty, skills, gouvernorat) or company fields (companyName). Triggers recommendation recomputation for students.
+      description: |-
+        Partial update: only the fields sent change. The body is a whitelist per role
+        (`additionalProperties: false`). A field that is unknown, or known but outside the caller's
+        whitelist, is a 400 VALIDATION_ERROR with `details.fields` listing the field names.
+
+        | Role | Accepted fields |
+        |---|---|
+        | ETU | `firstName`, `lastName`, `department`, `specialty`, `skills`, `gouvernorat`, `bio`, `links` |
+        | ENT | `firstName`, `lastName`, `companyName`, `bio`, `links` |
+        | ENS, RESP, ADM | `firstName`, `lastName`, `bio`, `links` |
+
+        `etab` and `role` are changed by an administrator only (PATCH /v1/admin/users/{id}); teacher
+        `expertise` has its own operation. The CV is not part of this body (see /v1/me/cv-upload-url).
+
+        - `bio`: 0 to 500 characters. An empty string clears it.
+        - `links`: object with the optional keys `linkedin`, `github`, `portfolio`. A key that is sent is
+          set; a key sent as an empty string is removed; a key that is not sent is unchanged. Each value is
+          at most 200 characters, https only. `linkedin` must match `https://[www.]linkedin.com/...`,
+          `github` must match `https://[www.]github.com/...`, `portfolio` is any https URL. URLs with
+          credentials (`user:pass@`), and the `javascript:` and `data:` schemes, are rejected with 400
+          VALIDATION_ERROR and `details.fields`. Scheme and host are stored lowercased.
+        - `skills` keep their rule: normalized lowercase, at most 10, replaced as a whole.
+
+        Recomputes the recommendations of a student only when `department`, `specialty`, `skills` or
+        `gouvernorat` change; `bio` and `links` never do.
       x-lambda: auth
       x-roles: []
       requestBody:
@@ -135,17 +427,122 @@ paths:
     post:
       tags: [Auth]
       operationId: createCvUploadUrl
-      summary: Get a presigned S3 POST to upload the student's CV
+      summary: Get a presigned S3 POST to upload the student's CV (one fixed object per student)
+      description: |-
+        Returns a presigned POST for ONE fixed object key per student (`cvs/{userId}/cv.pdf` in the private
+        documents bucket). The key is built by the server and never chosen by the client; every upload
+        overwrites the previous CV. The policy enforces `Content-Type: application/pdf`, a size of 1 byte to
+        5 MB (5242880 bytes) and the exact key; it expires in 300 seconds (`expiresIn`). `key` is returned
+        for information only: the client must not send it anywhere.
+
+        The upload alone changes nothing visible: the CV exists for the rest of the API only after
+        POST /v1/me/cv/confirm succeeds.
       x-lambda: auth
       x-roles: [ETU]
       responses:
         '200':
-          description: Presigned upload (5 minutes, content type and size enforced by the policy)
+          description: Presigned upload (300 seconds, key, content type and size enforced by the policy)
           content:
             application/json:
               schema: {$ref: '#/components/schemas/PresignedPost'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
+
+  /v1/me/cv/confirm:
+    post:
+      tags: [Auth]
+      operationId: confirmCv
+      summary: Confirm the uploaded CV and record it on the profile
+      description: |-
+        Call it after the S3 POST of /v1/me/cv-upload-url succeeded. The server checks the object at the
+        student's fixed key (HEAD for existence, size and content type, plus the first bytes for the PDF
+        signature): it must exist, be a PDF and be at most 5 MB. It then stores `cvFileName` (the body's
+        `fileName`, sanitized: base name only, no path separators or control characters, trimmed),
+        `cvSize` and `cvUploadedAt` (the S3 last-modified time) on the student's profile, and sets
+        `cvAvailable` to true on the student's ACTIVE applications (PENDING, VIEWED, IN_PROGRESS,
+        ACCEPTED; at most 5), in one transaction. `updatedAt` of those applications is not modified.
+
+        400 VALIDATION_ERROR: `fileName` missing, not 1 to 150 characters or empty once sanitized
+        (`details.fields`), or the object is not a valid PDF or exceeds 5 MB (`details.reason` =
+        NOT_A_PDF or FILE_TOO_LARGE; the invalid object is deleted and the CV is cleared, as in DELETE
+        /v1/me/cv, because it overwrote the previous file at the same key).
+        409 CV_NOT_UPLOADED: nothing exists at the key.
+        409 INVALID_STATE: an application changed status concurrently twice in a row (retry the call).
+      x-lambda: auth
+      x-roles: [ETU]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CvConfirmRequest'}
+      responses:
+        '200':
+          description: The CV as now recorded on the profile
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CvInfo'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409':
+          description: CV_NOT_UPLOADED (no object at the key) or INVALID_STATE (concurrent application change)
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+              example:
+                error: {code: CV_NOT_UPLOADED, message: No CV has been uploaded, details: {}, requestId: 6f1c2e0a-0000-4000-8000-000000000000}
+
+  /v1/me/cv-url:
+    get:
+      tags: [Auth]
+      operationId: getMyCvUrl
+      summary: Presigned download URL (5 minutes) of the student's own CV
+      description: |-
+        Reads `cvUploadedAt` on the caller's profile (one GetItem on Users). When it is absent the answer
+        is 404 CV_NOT_FOUND. Otherwise the URL is presigned for the fixed key of the caller; it is valid
+        for 300 seconds. A student can only read their own CV.
+      x-lambda: auth
+      x-roles: [ETU]
+      responses:
+        '200':
+          description: Presigned URL
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PdfUrl'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404':
+          description: The student has no CV (code CV_NOT_FOUND)
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+              example:
+                error: {code: CV_NOT_FOUND, message: No CV on this profile, details: {}, requestId: 6f1c2e0a-0000-4000-8000-000000000000}
+
+  /v1/me/cv:
+    delete:
+      tags: [Auth]
+      operationId: deleteMyCv
+      summary: Delete the student's own CV
+      description: |-
+        This is the only DELETE in the API. A user owns their own file and may remove it at any time;
+        every other resource of the API belongs to a shared workflow (applications, conventions, journals,
+        reports) whose history must be kept and is changed through its state machine instead.
+
+        In one transaction the server clears `cvFileName`, `cvSize` and `cvUploadedAt` on the profile and
+        sets `cvAvailable` to false on the student's ACTIVE applications (at most 5), then deletes the S3
+        object. Idempotent: it answers 204 even when there was no CV (it also removes an upload that was
+        never confirmed). From then on `cv` is null on the profile, the candidate profile and
+        GET /v1/applications/{offerId}/{studentId}/cv-url answer without a CV (404 CV_NOT_FOUND).
+        409 INVALID_STATE: an application changed status concurrently twice in a row (retry the call).
+      x-lambda: auth
+      x-roles: [ETU]
+      responses:
+        '204':
+          description: CV deleted (or there was none)
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409': {$ref: '#/components/responses/Conflict'}
 
   /v1/teachers/me/expertise:
     put:
@@ -177,13 +574,18 @@ paths:
       summary: List offers
       description: >-
         ENT callers get their own offers (any status). All other roles get OPEN offers,
-        optionally filtered by gouvernorat.
+        optionally filtered by gouvernorat. The optional workMode filter applies to both cases;
+        legacy offers without a workMode match ONSITE.
       x-lambda: offers
       x-roles: []
       parameters:
         - name: gouvernorat
           in: query
           schema: {type: string}
+        - name: workMode
+          in: query
+          required: false
+          schema: {$ref: '#/components/schemas/WorkMode'}
         - $ref: '#/components/parameters/Limit'
         - $ref: '#/components/parameters/Cursor'
       responses:
@@ -282,6 +684,10 @@ paths:
       tags: [Applications]
       operationId: applyToOffer
       summary: Apply to an offer (max 5 active applications per student)
+      description: >-
+        The application copies, as snapshots, the offer title and company name and the student's name,
+        specialty, skills, gouvernorat, institution and CV availability (cvAvailable). They are not
+        updated afterwards.
       x-lambda: applications
       x-roles: [ETU]
       responses:
@@ -302,6 +708,11 @@ paths:
       tags: [Applications]
       operationId: listOfferApplications
       summary: Applications received for an offer (opening marks PENDING ones as VIEWED)
+      description: >-
+        SIDE EFFECT: this call marks the PENDING applications it returns as VIEWED (viewedAt set).
+        To only count what is waiting, use GET /v1/applications/summary, which never marks anything.
+        Items carry the student snapshot (name, specialty, skills, gouvernorat, etab, cvAvailable) and
+        never the student's e-mail or phone.
       x-lambda: applications
       x-roles: [ENT]
       parameters:
@@ -336,6 +747,36 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
 
+  /v1/applications/summary:
+    get:
+      tags: [Applications]
+      operationId: getApplicationSummary
+      summary: Applications to process per offer (read-only, no side effect)
+      description: |-
+        Counters for the company home page and the navigation badge.
+
+        NO SIDE EFFECT: unlike GET /v1/offers/{id}/applications, which marks PENDING applications as
+        VIEWED when it returns them, this endpoint never modifies an application.
+
+        `toProcess` counts the applications in status PENDING or VIEWED. `total` counts every
+        application of the offer, whatever its status. Every offer of the caller is listed (any offer
+        status, newest first), including offers with no application (total 0, toProcess 0).
+
+        Access path (schema.md section 5): one Query on Offers.byCompany (all offers of the caller),
+        then ONE Query per offer on Applications.byOffer with Select COUNT and a FilterExpression on
+        status IN (PENDING, VIEWED): Count is toProcess, ScannedCount is total (both summed over the
+        pages of the Query). No Scan and no stored counter.
+      x-lambda: applications
+      x-roles: [ENT]
+      responses:
+        '200':
+          description: Counters
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApplicationSummary'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+
   /v1/applications/{offerId}/{studentId}:
     parameters:
       - {name: offerId, in: path, required: true, schema: {type: string, format: uuid}}
@@ -345,9 +786,10 @@ paths:
       operationId: updateApplicationStatus
       summary: Apply an action to an application
       description: >-
-        ENT: in_progress, accept, reject. ETU: confirm (creates the convention and withdraws
-        the other active applications), decline, withdraw. Wrong role for the action is 403;
-        invalid transition is 409.
+        ENT: in_progress, accept, reject. ETU: confirm (creates the convention from the current
+        convention template and withdraws the other active applications, see schema.md 6 "Confirm"),
+        decline, withdraw. Wrong role for the action is 403; invalid transition is 409; a missing
+        convention template is 409 TEMPLATE_NOT_FOUND.
       x-lambda: applications
       x-roles: [ETU, ENT]
       requestBody:
@@ -367,7 +809,103 @@ paths:
         '404': {$ref: '#/components/responses/NotFound'}
         '409': {$ref: '#/components/responses/Conflict'}
 
-  # --------------------------------------------------------- Conventions
+  /v1/applications/{offerId}/{studentId}/cv-url:
+    parameters:
+      - {name: offerId, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: studentId, in: path, required: true, schema: {type: string, format: uuid}}
+    get:
+      tags: [Applications]
+      operationId: getApplicationCvUrl
+      summary: Presigned download URL (5 minutes) of a candidate's CURRENT CV
+      description: |-
+        Only the company that owns the offer. Checks, in order: the offer exists and belongs to the
+        caller (otherwise 404 or 403), the student applied to this offer (otherwise 404), the student
+        currently has a CV (otherwise 404). The path, the order of the checks and the access rule
+        (any existing application, whatever its status) are unchanged.
+
+        The CV is read LIVE: the server reads `cvUploadedAt` on the student's profile and presigns the
+        student's fixed CV object, so a CV uploaded after the application is served, and a deleted CV
+        is not. When there is none the answer is 404 with code `CV_NOT_FOUND` (and
+        `details.reason` = CV_NOT_FOUND). The two other 404 keep the code NOT_FOUND with
+        `details.reason` = OFFER_NOT_FOUND or APPLICATION_NOT_FOUND. The call does not mark the
+        application as VIEWED. `cvAvailable` on Application tells the UI whether to show the button;
+        this call remains the authority.
+      x-lambda: applications
+      x-roles: [ENT]
+      responses:
+        '200':
+          description: Presigned URL
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PdfUrl'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404':
+          description: >-
+            Offer not found (NOT_FOUND, reason OFFER_NOT_FOUND), student did not apply (NOT_FOUND, reason
+            APPLICATION_NOT_FOUND) or the student has no CV (CV_NOT_FOUND)
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+              example:
+                error: {code: CV_NOT_FOUND, message: The candidate has no CV, details: {reason: CV_NOT_FOUND}, requestId: 6f1c2e0a-0000-4000-8000-000000000000}
+
+  /v1/applications/{offerId}/{studentId}/profile:
+    parameters:
+      - {name: offerId, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: studentId, in: path, required: true, schema: {type: string, format: uuid}}
+    get:
+      tags: [Applications]
+      operationId: getCandidateProfile
+      summary: Candidate profile of an applicant, for the company that owns the offer
+      description: |-
+        Opens, from an application, the candidate's profile inside the app: name, institution, studies,
+        skills, bio, links and CV metadata. Values are read LIVE from the student's profile (they are not the
+        snapshots of the Application). The response NEVER contains the student's e-mail, phone, any ID number
+        or birth data, any convention field, the account creation date or the S3 key of the CV (the schema
+        has no such property).
+
+        Rules, in order:
+        - The caller must be the company of the application (`companyId`): another company gets 403
+          FORBIDDEN.
+        - The student must have applied to the offer: otherwise 404 NOT_FOUND (`details.reason` =
+          APPLICATION_NOT_FOUND). A student account that no longer exists is 404 (STUDENT_NOT_FOUND).
+        - Access is allowed while the application status is PENDING, VIEWED, IN_PROGRESS, ACCEPTED or
+          CONFIRMED. When it is REJECTED, DECLINED or WITHDRAWN the answer is 403 PROFILE_ACCESS_ENDED
+          (`details.status` = the status).
+
+        NO SIDE EFFECT: this call never modifies anything. In particular it does NOT mark the application
+        as VIEWED (only GET /v1/offers/{id}/applications does).
+
+        Access path (schema.md section 5): one GetItem on Applications (studentId, offerId: ownership and
+        status), one GetItem on Users (the profile) and one GetItem on Reference (`ETAB`, the institution
+        name). No Query, no Scan.
+
+        The CV file itself is downloaded with GET /v1/applications/{offerId}/{studentId}/cv-url when `cv`
+        is not null.
+      x-lambda: applications
+      x-roles: [ENT]
+      responses:
+        '200':
+          description: Candidate profile
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CandidateProfile'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403':
+          description: Not the company of this application (FORBIDDEN) or the application is REJECTED, DECLINED or WITHDRAWN (PROFILE_ACCESS_ENDED)
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+              examples:
+                accessEnded:
+                  value:
+                    error: {code: PROFILE_ACCESS_ENDED, message: Profile access ended with this application, details: {status: REJECTED}, requestId: 6f1c2e0a-0000-4000-8000-000000000000}
+                notOwner:
+                  value:
+                    error: {code: FORBIDDEN, message: This application belongs to another company, details: {}, requestId: 6f1c2e0a-0000-4000-8000-000000000000}
+        '404': {$ref: '#/components/responses/NotFound'}
+
   /v1/conventions:
     get:
       tags: [Conventions]
@@ -375,8 +913,10 @@ paths:
       summary: List conventions visible to the caller
       description: >-
         ETU: own convention. ENT: conventions of the company. RESP: conventions of the
-        institution (pending their signature by default). With withoutSupervisor=true
-        (RESP only): approved conventions whose student has no supervisor.
+        institution waiting for their action by default (DRAFT to correct or resubmit,
+        SIGNED_COMPANY to approve). With withoutSupervisor=true (RESP only): approved conventions
+        whose student has no supervisor. Items never carry templateSnapshot or values (use
+        getConvention); all other Convention fields are present.
       x-lambda: conventions
       x-roles: [ETU, ENT, RESP]
       parameters:
@@ -402,6 +942,10 @@ paths:
       tags: [Conventions]
       operationId: getConvention
       summary: Get a convention with its audit trail
+      description: >-
+        Full convention: templateSnapshot, values (sensitive fields included), completion, hashes,
+        signatures and the audit trail. Readable only by the student, the company and the
+        responsable of the convention's institution. Events never contain field values.
       x-lambda: conventions
       x-roles: [ETU, ENT, RESP]
       responses:
@@ -416,7 +960,14 @@ paths:
     put:
       tags: [Conventions]
       operationId: correctConvention
-      summary: Correct the text of a refused convention (state DRAFT)
+      summary: Correct the STATIC fields and the articles of a convention in DRAFT
+      description: >-
+        RESP of the convention's institution, state DRAFT only. Changes only the STATIC fields and the
+        articles of THIS convention's templateSnapshot (the institution template is untouched) and never
+        the values of the student or the company. A staticValues key that exists but is not a STATIC field
+        is 403 FIELD_NOT_ALLOWED; an unknown key is 400. At least one of staticValues and articles is
+        required; articles replaces the whole list. Recomputes documentHash, writes a CORRECTED event
+        (oldHash, newHash) and notifies the student and the company (never with values).
       x-lambda: conventions
       x-roles: [RESP]
       requestBody:
@@ -426,7 +977,103 @@ paths:
             schema: {$ref: '#/components/schemas/ConventionCorrection'}
       responses:
         '200':
-          description: Corrected convention (PDF regenerated)
+          description: Corrected convention
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Convention'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403':
+          description: Not a RESP of this institution (FORBIDDEN), or a non-STATIC key in staticValues (FIELD_NOT_ALLOWED)
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+              example:
+                error: {code: FIELD_NOT_ALLOWED, message: Only STATIC fields can be corrected, details: {keys: [student_phone]}, requestId: 6f1c2e0a-0000-4000-8000-000000000000}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409':
+          description: State is not DRAFT (code INVALID_STATE)
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+              example:
+                error: {code: INVALID_STATE, message: The convention is not in DRAFT, details: {state: SIGNED_STUDENT}, requestId: 6f1c2e0a-0000-4000-8000-000000000000}
+
+  /v1/conventions/{id}/fields:
+    parameters:
+      - $ref: '#/components/parameters/ConventionIdPath'
+    put:
+      tags: [Conventions]
+      operationId: updateConventionFields
+      summary: Fill the caller's fields (STUDENT fields for a student, COMPANY fields for a company)
+      description: >-
+        ETU writes only STUDENT-source keys, ENT only COMPANY-source keys (403 FIELD_NOT_ALLOWED
+        otherwise; an unknown key is 400). Allowed only while frozenHash is unset and the state is
+        SUBMITTED or DRAFT (409 DOCUMENT_FROZEN). Each value is validated by the field type (400
+        VALIDATION_ERROR, details.fields maps each key to its message); an empty string clears the
+        value. Recomputes documentHash and completion and writes a FIELDS_UPDATED event holding only the
+        party and the number of fields changed. Student and company may write in parallel (disjoint keys).
+      x-lambda: conventions
+      x-roles: [ETU, ENT]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ConventionFieldsUpdate'}
+      responses:
+        '200':
+          description: Convention with the new values, completion and documentHash
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Convention'}
+        '400':
+          description: Invalid input. details.fields maps each invalid key to its message (400 VALIDATION_ERROR)
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+              example:
+                error: {code: VALIDATION_ERROR, message: Invalid input, details: {fields: {student_phone: Invalid phone number, student_birth_date: Invalid date (YYYY-MM-DD)}}, requestId: 6f1c2e0a-0000-4000-8000-000000000000}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403':
+          description: Not the student or the company of this convention (FORBIDDEN), or a key owned by the other party (FIELD_NOT_ALLOWED)
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+              example:
+                error: {code: FIELD_NOT_ALLOWED, message: You cannot write these fields, details: {keys: [start_date]}, requestId: 6f1c2e0a-0000-4000-8000-000000000000}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409':
+          description: A signature exists or the state is not SUBMITTED or DRAFT (code DOCUMENT_FROZEN)
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+              example:
+                error: {code: DOCUMENT_FROZEN, message: The document is frozen. Request a modification, details: {}, requestId: 6f1c2e0a-0000-4000-8000-000000000000}
+
+  /v1/conventions/{id}/request-modification:
+    parameters:
+      - $ref: '#/components/parameters/ConventionIdPath'
+    post:
+      tags: [Conventions]
+      operationId: requestConventionModification
+      summary: Reopen a frozen or approved convention (cancels every signature)
+      description: >-
+        ETU or ENT of the convention. Allowed once a signature exists (frozenHash set) or when the state
+        is APPROVED, otherwise 409 INVALID_STATE. The state becomes DRAFT, signatures are cleared,
+        frozenHash and frozenAt are removed, currentActorId becomes RESP#{etab}; from APPROVED the final
+        PDF fields, approvedAt and the "no supervisor" entry are removed too (the public verification
+        then answers verified=false). Writes a MODIFIED event (party, oldHash, optional reason) and
+        notifies the other party and the responsable (never with field values).
+      x-lambda: conventions
+      x-roles: [ETU, ENT]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ModificationRequest'}
+      responses:
+        '200':
+          description: Convention back in DRAFT
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Convention'}
@@ -434,7 +1081,13 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
-        '409': {$ref: '#/components/responses/Conflict'}
+        '409':
+          description: Nothing is signed yet and the state is not APPROVED (code INVALID_STATE)
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+              example:
+                error: {code: INVALID_STATE, message: The document is not frozen. Edit the fields directly, details: {state: SUBMITTED}, requestId: 6f1c2e0a-0000-4000-8000-000000000000}
 
   /v1/conventions/{id}/sign:
     parameters:
@@ -443,6 +1096,15 @@ paths:
       tags: [Conventions]
       operationId: signConvention
       summary: Sign at the caller's step (RESP signature is the final approval)
+      description: >-
+        Order: student (SUBMITTED to SIGNED_STUDENT), company (to SIGNED_COMPANY), responsable (to
+        APPROVED). Fails with 409 NOT_YOUR_TURN when the caller is not currentActorId, 409
+        DOCUMENT_INCOMPLETE (details.missing = labels of the missing required fields) when
+        completion.complete is false, 409 DOCUMENT_CHANGED when documentHash differs from frozenHash,
+        409 INVALID_STATE in DRAFT or APPROVED. The first signature sets frozenHash and frozenAt;
+        each signature stores the documentHash signed. Approval sets approvedAt, generates the final
+        PDF (signatures table, QR code, hash), assigns shortRef when absent and removes the convention
+        from the stuck index.
       x-lambda: conventions
       x-roles: [ETU, ENT, RESP]
       responses:
@@ -454,7 +1116,13 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
-        '409': {$ref: '#/components/responses/Conflict'}
+        '409':
+          description: NOT_YOUR_TURN, DOCUMENT_INCOMPLETE, DOCUMENT_CHANGED or INVALID_STATE
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+              example:
+                error: {code: DOCUMENT_INCOMPLETE, message: Required fields are missing, details: {missing: ['Date de début du stage', 'Objectif du stage']}, requestId: 6f1c2e0a-0000-4000-8000-000000000000}
 
   /v1/conventions/{id}/reject:
     parameters:
@@ -463,6 +1131,10 @@ paths:
       tags: [Conventions]
       operationId: rejectConvention
       summary: Refuse the convention (reason mandatory, returns to DRAFT)
+      description: >-
+        ENT of the convention or RESP of its institution. Allowed in SUBMITTED, SIGNED_STUDENT and
+        SIGNED_COMPANY (409 INVALID_STATE otherwise). The state becomes DRAFT, signatures are cleared,
+        frozenHash and frozenAt are removed, currentActorId becomes RESP#{etab}.
       x-lambda: conventions
       x-roles: [ENT, RESP]
       requestBody:
@@ -480,7 +1152,13 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
-        '409': {$ref: '#/components/responses/Conflict'}
+        '409':
+          description: State is not SUBMITTED, SIGNED_STUDENT or SIGNED_COMPANY (code INVALID_STATE)
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+              example:
+                error: {code: INVALID_STATE, message: The convention cannot be rejected in this state, details: {state: APPROVED}, requestId: 6f1c2e0a-0000-4000-8000-000000000000}
 
   /v1/conventions/{id}/submit:
     parameters:
@@ -489,6 +1167,11 @@ paths:
       tags: [Conventions]
       operationId: resubmitConvention
       summary: Resend a corrected convention (DRAFT to SUBMITTED)
+      description: >-
+        RESP of the convention's institution, state DRAFT only (409 INVALID_STATE), and only when
+        completion.complete (409 DOCUMENT_INCOMPLETE, details.missing = labels). The state becomes
+        SUBMITTED, currentActorId the student, a RESUBMITTED event is written and the signature circuit
+        restarts.
       x-lambda: conventions
       x-roles: [RESP]
       responses:
@@ -500,7 +1183,13 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
-        '409': {$ref: '#/components/responses/Conflict'}
+        '409':
+          description: INVALID_STATE (not DRAFT) or DOCUMENT_INCOMPLETE
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+              example:
+                error: {code: DOCUMENT_INCOMPLETE, message: Required fields are missing, details: {missing: ['Adresse de l''entreprise']}, requestId: 6f1c2e0a-0000-4000-8000-000000000000}
 
   /v1/conventions/{id}/pdf-url:
     parameters:
@@ -508,7 +1197,12 @@ paths:
     get:
       tags: [Conventions]
       operationId: getConventionPdfUrl
-      summary: Presigned download URL (5 minutes); final copy with QR code once APPROVED
+      summary: Presigned download URL (5 minutes), FINAL once APPROVED, otherwise a watermarked PREVIEW
+      description: >-
+        kind FINAL (state APPROVED): signatures table, QR code and hash. kind PREVIEW (any other
+        state): generated on demand with the watermark "Document non signé". Both render the structured
+        form like the paper original (header, sections, articles, three-cell signature table, footer).
+        Sensitive values appear in the PDF, which is only reachable by the three signatories.
       x-lambda: conventions
       x-roles: [ETU, ENT, RESP]
       responses:
@@ -516,7 +1210,7 @@ paths:
           description: Presigned URL
           content:
             application/json:
-              schema: {$ref: '#/components/schemas/PdfUrl'}
+              schema: {$ref: '#/components/schemas/ConventionPdfUrl'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
@@ -540,7 +1234,14 @@ paths:
     put:
       tags: [Conventions]
       operationId: putConventionTemplate
-      summary: Save a new template version (text with {{placeholders}})
+      summary: Save the full structured template as version n+1
+      description: >-
+        RESP of the institution. Takes the complete structure and creates version n+1 (the previous
+        versions are kept). Conventions already created keep the version they were created with. 400
+        VALIDATION_ERROR (details.fields) on: duplicate field keys, empty label, STATIC field without
+        value, AUTO field without a valid binding, no STUDENT field or no COMPANY field, article without
+        a title (also: value on a non-STATIC field, binding on a non-AUTO field, duplicate section or
+        article ids, signatories that are not exactly ETU, ENT, RESP in that order).
       x-lambda: conventions
       x-roles: [RESP]
       requestBody:
@@ -557,14 +1258,19 @@ paths:
         '400': {$ref: '#/components/responses/BadRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
+        '409': {$ref: '#/components/responses/Conflict'}
 
   /v1/settings/deadline:
     get:
       tags: [Conventions]
       operationId: getDeadlineSettings
       summary: PFE deadline of the institution
+      description: >-
+        RESP gets the deadline of its institution. ETU gets the deadline of its own institution
+        (read-only; changing it stays RESP only through PUT). When the institution has no settings
+        yet, the answer is deadlineEnabled=false and deadline=null.
       x-lambda: conventions
-      x-roles: [RESP]
+      x-roles: [ETU, RESP]
       responses:
         '200':
           description: Deadline settings
@@ -716,6 +1422,26 @@ paths:
         '404': {$ref: '#/components/responses/NotFound'}
         '409': {$ref: '#/components/responses/Conflict'}
 
+  /v1/students/me/supervision:
+    get:
+      tags: [Supervision]
+      operationId: getMySupervision
+      summary: The student's own supervision record (null when there is none)
+      description: >-
+        GetItem on Supervisions by the caller's id. Returns the record whatever its status
+        (REQUESTED, ACCEPTED, DECLINED, ASSIGNED), or { supervision: null } when the student never
+        asked and was never assigned.
+      x-lambda: supervision
+      x-roles: [ETU]
+      responses:
+        '200':
+          description: Supervision record or null
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SupervisionMe'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+
   # ------------------------------------------------------------ Journals
   /v1/journals/{week}:
     parameters:
@@ -728,6 +1454,12 @@ paths:
       tags: [Journals]
       operationId: putJournalEntry
       summary: Create or replace the student's entry for a week
+      description: |-
+        Allowed when the entry does not exist, or while its state is SUBMITTED or CHANGES_REQUESTED.
+        A VALIDATED entry is final: 409 (code JOURNAL_VALIDATED).
+
+        Saving a CHANGES_REQUESTED entry moves the pending request into changeHistory (with resolvedAt),
+        clears changeRequest and sets the state back to SUBMITTED.
       x-lambda: journals
       x-roles: [ETU]
       requestBody:
@@ -744,11 +1476,15 @@ paths:
         '400': {$ref: '#/components/responses/BadRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
-        '409': {$ref: '#/components/responses/Conflict'}
+        '409':
+          description: The entry is VALIDATED (code JOURNAL_VALIDATED), or a concurrent change was detected
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
 
   /v1/students/{id}/journals:
     parameters:
-      - {name: id, in: path, required: true, description: Student id (userId), schema: {type: string, format: uuid}}
+      - {name: id, in: path, required: true, description: Student id (userId = Cognito sub), schema: {type: string, format: uuid}}
     get:
       tags: [Journals]
       operationId: listStudentJournals
@@ -780,6 +1516,9 @@ paths:
       tags: [Journals]
       operationId: validateJournalEntry
       summary: Company validates a weekly entry
+      description: >-
+        Only valid from state SUBMITTED. Any other state (VALIDATED, CHANGES_REQUESTED) is a 409
+        (code JOURNAL_NOT_SUBMITTED). Sets state VALIDATED and validated true.
       x-lambda: journals
       x-roles: [ENT]
       requestBody:
@@ -797,7 +1536,50 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
-        '409': {$ref: '#/components/responses/Conflict'}
+        '409':
+          description: The entry is not SUBMITTED (code JOURNAL_NOT_SUBMITTED)
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+
+  /v1/journals/{studentId}/{week}/request-changes:
+    parameters:
+      - $ref: '#/components/parameters/StudentIdPath'
+      - name: week
+        in: path
+        required: true
+        schema: {type: string, pattern: '^[0-9]{4}-W(0[1-9]|[1-4][0-9]|5[0-3])$'}
+    post:
+      tags: [Journals]
+      operationId: requestJournalChanges
+      summary: Company asks the student to rewrite a submitted entry
+      description: >-
+        Only the company that owns the student's internship. Only valid from state SUBMITTED
+        (otherwise 409, code JOURNAL_NOT_SUBMITTED). Sets state CHANGES_REQUESTED and changeRequest
+        { comment, requestedAt }; validated stays false. The student corrects the entry through
+        PUT /v1/journals/{week}.
+      x-lambda: journals
+      x-roles: [ENT]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/RequestChangesBody'}
+      responses:
+        '200':
+          description: Entry in state CHANGES_REQUESTED
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/JournalEntry'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409':
+          description: The entry is not SUBMITTED (code JOURNAL_NOT_SUBMITTED)
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
 
   # ------------------------------------------------------------- Reports
   /v1/students/me/report-upload-url:
@@ -805,15 +1587,28 @@ paths:
       tags: [Reports]
       operationId: createReportUploadUrl
       summary: Presigned S3 POST for the final report (PDF only, 20 MB max)
-      description: The S3 event then registers the new version (UNDER_REVIEW). Requires an associated supervisor.
+      description: |-
+        The S3 event then registers the new version (UNDER_REVIEW). Requires an associated supervisor.
+
+        The body is optional. When `title` (1 to 200 characters) is sent, it travels as S3 object
+        metadata: the Lambda adds the form field `x-amz-meta-title` (UTF-8 title, percent-encoded because
+        S3 metadata is ASCII) to the presigned POST and pins it in the policy conditions. The report-ingest
+        Lambda reads it with head_object when the S3 event arrives and stores it as `title` on the new
+        version. Without a title the attribute is absent.
       x-lambda: reports
       x-roles: [ETU]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ReportUploadRequest'}
       responses:
         '200':
           description: Presigned upload
           content:
             application/json:
               schema: {$ref: '#/components/schemas/PresignedPost'}
+        '400': {$ref: '#/components/responses/BadRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '409': {$ref: '#/components/responses/Conflict'}
@@ -841,13 +1636,28 @@ paths:
     get:
       tags: [Reports]
       operationId: listPendingReports
-      summary: Reports waiting for the caller's review
+      summary: Reports of the caller's students (waiting for review, or the latest version of each)
+      description: |-
+        `scope=pending` (default): report versions waiting for the caller's decision (Reports.pendingForCompany
+        or pendingForTeacher). `pending=me` is still accepted as a synonym of `scope=pending`; sending
+        `pending=me` with `scope=all` is a 400.
+
+        `scope=all`: the LATEST version of the report of each student of the caller (the company's interns
+        or the teacher's supervised students), with the decisions and comments. The Lambda queries
+        Reports.byCompany or Reports.byTeacher (descending submittedAt), keeps the highest version per
+        student, then paginates the deduplicated list; the cursor is opaque. The index holds every version
+        of every student of the caller, so the cost grows with the number of versions (schema.md 4.8).
       x-lambda: reports
       x-roles: [ENT, ENS]
       parameters:
+        - name: scope
+          in: query
+          required: false
+          schema: {type: string, enum: [pending, all], default: pending}
         - name: pending
           in: query
-          required: true
+          required: false
+          description: Legacy form of scope=pending, kept for existing clients.
           schema: {type: string, enum: [me]}
         - $ref: '#/components/parameters/Limit'
         - $ref: '#/components/parameters/Cursor'
@@ -950,13 +1760,34 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '404': {$ref: '#/components/responses/NotFound'}
 
+  /v1/notifications/read-all:
+    post:
+      tags: [Notifications]
+      operationId: markAllNotificationsRead
+      summary: Mark all the caller's unread notifications as read
+      description: >-
+        Any authenticated role. Idempotent: a second call returns { updated: 0 }. Only the caller's own
+        notifications are touched.
+      x-lambda: notifications
+      x-roles: []
+      responses:
+        '200':
+          description: Number of notifications updated
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/NotificationReadAllResult'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+
   # -------------------------------------------------------------- Verify
   /v1/verify/{id}:
     get:
       tags: [Verify]
       operationId: verifyConvention
       summary: Public QR code verification (no sensitive data, rate limited)
-      description: Unknown id or non-approved convention returns 200 with verified=false.
+      description: >-
+        Unknown id or non-approved convention (including one reopened by a modification request)
+        returns 200 with verified=false. The response never contains field values, nor student or company
+        names: only verified, message, shortRef, approvedAt and the institution name.
       x-lambda: verify
       x-roles: public
       security: []
@@ -1030,8 +1861,12 @@ paths:
         gives it to the person. There is no change-password, reset, forced change, suspension,
         deletion or audit feature.
 
-        Persistence: the same two-item transaction as signup (Users + Reference `EMAIL`, both
-        `attribute_not_exists`). An e-mail already used returns 409 `EMAIL_TAKEN`.
+        Persistence, in this order: (1) Cognito AdminCreateUser (e-mail already verified, no confirmation
+        e-mail) and AdminSetUserPassword with a PERMANENT password; (2) the two-item transaction `Users`
+        (`userId` = the Cognito `sub`, `authProvider` = `PASSWORD`) + `Reference` `EMAIL`, both
+        `attribute_not_exists`. Compensation: if step 2 fails, the Cognito user created in step 1 is
+        deleted. An e-mail already used (Cognito username exists, or `EMAIL` item exists) returns 409
+        `EMAIL_TAKEN`; any other Cognito failure returns 502 `UPSTREAM_ERROR`.
 
         Field rules: `etab` is required for ETU, ENS and RESP and must be omitted for ENT and ADM
         (administrators have no etab). `department` and `specialty` take the SHORT codes returned
@@ -1050,7 +1885,7 @@ paths:
             schema: {$ref: '#/components/schemas/AdminUserCreate'}
       responses:
         '201':
-          description: User created
+          description: User created (userId is the Cognito sub)
           content:
             application/json:
               schema: {$ref: '#/components/schemas/User'}
@@ -1064,6 +1899,7 @@ paths:
               schema: {$ref: '#/components/schemas/Error'}
               example:
                 error: {code: EMAIL_TAKEN, message: Email already registered, details: {}, requestId: 6f1c2e0a-0000-4000-8000-000000000000}
+        '502': {$ref: '#/components/responses/UpstreamError'}
 
   /v1/admin/users/{id}:
     parameters:
@@ -1073,8 +1909,9 @@ paths:
       operationId: adminUpdateUser
       summary: Modify an account
       description: |-
-        Only these fields are accepted: `role`, `etab`, `firstName`, `lastName`, `department`,
-        `specialty`, `gouvernorat`, `companyName`. Any other field is a 400. `department` and
+        `{id}` is the user's `userId` (the Cognito `sub`). Only these fields are accepted: `role`, `etab`,
+        `firstName`, `lastName`, `department`, `specialty`, `gouvernorat`, `companyName`. Any other field
+        (including `email` and `password`) is a 400. The e-mail never changes; nothing is written to Cognito. `department` and
         `specialty` take the SHORT codes returned by the reference lists.
 
         Safety rules:
@@ -1115,9 +1952,19 @@ paths:
       tags: [Admin]
       operationId: adminListInstitutions
       summary: List institutions
+      description: |-
+        With `include=counts`, each item of the page carries `counts` { departments, specialties,
+        responsables, teachers, students }, computed with Select COUNT queries (schema.md section 5):
+        Reference `DEPARTMENT` and `SPECIALTY` with id begins_with `{etab}#`, and Users.byEtabRole
+        (`etab`, role RESP, ENS, ETU). Five queries per institution of the page, run in parallel.
+        Without the parameter nothing is counted.
       x-lambda: admin
       x-roles: [ADM]
       parameters:
+        - name: include
+          in: query
+          required: false
+          schema: {type: string, enum: [counts]}
         - $ref: '#/components/parameters/Limit'
         - $ref: '#/components/parameters/Cursor'
       responses:
@@ -1126,6 +1973,7 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/InstitutionPage'}
+        '400': {$ref: '#/components/responses/BadRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
     post:
@@ -1419,6 +2267,11 @@ components:
       type: http
       scheme: bearer
       bearerFormat: JWT
+      description: >-
+        Amazon Cognito ID token (60 minutes), validated by the API Gateway JWT authorizer (issuer = the user
+        pool, audience = the app client). Role and etab are not claims: they are read from `Users` by `sub`.
+        An authorizer rejection is a 401 with the body `{ "message": "Unauthorized" }` (not the standard
+        error format). Routes with `security: []` are public.
 
   parameters:
     Limit:
@@ -1448,6 +2301,7 @@ components:
       name: studentId
       in: path
       required: true
+      description: Student id (userId = Cognito sub)
       schema: {type: string, format: uuid}
     VersionPath:
       name: version
@@ -1464,12 +2318,21 @@ components:
           example:
             error: {code: VALIDATION_ERROR, message: Invalid input, details: {fields: [title]}, requestId: 6f1c2e0a-0000-4000-8000-000000000000}
     Unauthorized:
-      description: Missing, invalid or expired token (401)
+      description: >-
+        Missing, invalid or expired token (401). Produced by the API Gateway JWT authorizer with the body
+        `{ "message": "Unauthorized" }` (GatewayUnauthorized), or by a Lambda with the standard error
+        format. Clients must rely on the status code only.
       content:
         application/json:
-          schema: {$ref: '#/components/schemas/Error'}
+          schema:
+            oneOf:
+              - $ref: '#/components/schemas/GatewayUnauthorized'
+              - $ref: '#/components/schemas/Error'
     Forbidden:
-      description: Insufficient role or scope, or wrong signature step (403)
+      description: >-
+        Insufficient role or scope, or wrong signature step (403). On every authenticated route except
+        GET /v1/me and POST /v1/auth/complete-profile, a valid token whose `sub` has no `Users` item gets
+        code PROFILE_REQUIRED.
       content:
         application/json:
           schema: {$ref: '#/components/schemas/Error'}
@@ -1488,6 +2351,13 @@ components:
       content:
         application/json:
           schema: {$ref: '#/components/schemas/Error'}
+    UpstreamError:
+      description: Cognito failed in a way that is not mapped to another status (502, code UPSTREAM_ERROR)
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+          example:
+            error: {code: UPSTREAM_ERROR, message: Identity provider unavailable, details: {}, requestId: 6f1c2e0a-0000-4000-8000-000000000000}
 
   schemas:
     # ------------------------------------------------------------ errors
@@ -1533,7 +2403,7 @@ components:
       enum: [DRAFT, SUBMITTED, SIGNED_STUDENT, SIGNED_COMPANY, APPROVED]
     ConventionEventType:
       type: string
-      enum: [SUBMITTED, SIGNED, REJECTED, RESUBMITTED, APPROVED]
+      enum: [SUBMITTED, FIELDS_UPDATED, SIGNED, REJECTED, MODIFIED, CORRECTED, RESUBMITTED, APPROVED]
     SupervisionStatus:
       type: string
       enum: [REQUESTED, ACCEPTED, DECLINED, ASSIGNED]
@@ -1546,11 +2416,24 @@ components:
     ReportDecision:
       type: string
       enum: [APPROVED, CHANGES_REQUESTED]
+    WorkMode:
+      type: string
+      description: Where the internship takes place. Legacy offers without the attribute read as ONSITE.
+      enum: [ONSITE, HYBRID, REMOTE]
+    JournalState:
+      type: string
+      description: >-
+        Review state of a weekly journal entry. SUBMITTED (awaiting the company), VALIDATED (final),
+        CHANGES_REQUESTED (the company asked the student to rewrite the entry).
+      enum: [SUBMITTED, VALIDATED, CHANGES_REQUESTED]
     NotificationType:
       type: string
       description: >-
-        Notification kinds. Values from APPLICATION_RECEIVED to REPORT_REVIEWED are the existing
-        user-facing types (to be aligned with the notifier); the last five are for administrators.
+        Notification kinds. The first twenty-three values (APPLICATION_RECEIVED to REPORT_VALIDATED) are
+        the user-facing types (per role in schema.md 4.9.2); the last five are for administrators. A
+        notification body NEVER contains user-written content (comments, names, titles, field values):
+        it only tells the user that something happened and the client opens the page designated by
+        refType and refId.
       enum:
         - APPLICATION_RECEIVED
         - APPLICATION_STATUS_CHANGED
@@ -1558,14 +2441,23 @@ components:
         - CONVENTION_REJECTED
         - CONVENTION_APPROVED
         - CONVENTION_STUCK
+        - CONVENTION_READY_TO_SIGN
+        - CONVENTION_SIGNED
+        - CONVENTION_MODIFIED
+        - CONVENTION_CORRECTED
+        - CONVENTION_BLOCKED
         - SUPERVISION_REQUESTED
         - SUPERVISION_RESPONDED
         - SUPERVISION_ASSIGNED
+        - JOURNAL_SUBMITTED
         - JOURNAL_VALIDATED
+        - JOURNAL_CHANGES_REQUESTED
+        - JOURNAL_RESUBMITTED
         - JOURNAL_MISSING
         - NO_INTERNSHIP_DEADLINE
         - REPORT_SUBMITTED
         - REPORT_REVIEWED
+        - REPORT_VALIDATED
         - INSTITUTION_WITHOUT_RESPONSABLE
         - DEPARTMENT_WITHOUT_SPECIALTY
         - CONVENTION_WAITING_NO_RESPONSABLE
@@ -1585,7 +2477,7 @@ components:
       type: object
       required: [userId, email, role, createdAt]
       properties:
-        userId: {type: string, format: uuid}
+        userId: {type: string, format: uuid, description: 'Amazon Cognito `sub` of the account (also the id used by studentId, companyId, teacherId and every foreign key)'}
         email: {type: string, format: email}
         role: {$ref: '#/components/schemas/Role'}
         etab: {type: string, description: Institution id (absent for companies)}
@@ -1595,7 +2487,17 @@ components:
         specialty: {type: string}
         skills: {type: array, items: {type: string}}
         gouvernorat: {type: string}
-        cvKey: {type: string}
+        bio: {type: string, maxLength: 500, description: 'Free text, 0 to 500 characters. Always returned, "" when empty'}
+        links:
+          $ref: '#/components/schemas/ProfileLinks'
+        cv:
+          type: object
+          nullable: true
+          description: >-
+            ETU only. Metadata of the student's current CV, or null when there is none. Absent for the other
+            roles. The S3 key is never returned.
+          allOf:
+            - $ref: '#/components/schemas/CvInfo'
         expertise: {type: array, items: {type: string}}
         companyName: {type: string}
         activeCount: {type: integer, minimum: 0, maximum: 5}
@@ -1610,9 +2512,11 @@ components:
         password: {type: string, format: password}
     AuthResponse:
       type: object
-      required: [token, user]
+      required: [token, expiresIn, user]
+      description: Returned by POST /v1/auth/login only (signup no longer returns a token).
       properties:
-        token: {type: string, description: 'JWT HS256, 60 minutes'}
+        token: {type: string, description: 'Amazon Cognito ID token (JWT signed by Cognito), the bearer token. Name kept for compatibility'}
+        expiresIn: {type: integer, minimum: 1, example: 3600, description: 'Token lifetime in seconds, as returned by Cognito'}
         user: {$ref: '#/components/schemas/User'}
     SignupRequest:
       oneOf:
@@ -1663,17 +2567,177 @@ components:
         lastName: {type: string}
         etab: {type: string}
         expertise: {type: array, items: {type: string}}
+    GatewayUnauthorized:
+      type: object
+      required: [message]
+      description: Body written by the API Gateway JWT authorizer on a 401. Not the standard error format.
+      properties:
+        message: {type: string, enum: [Unauthorized]}
+    SignupPending:
+      type: object
+      required: [status, email, codeDelivery]
+      properties:
+        status: {type: string, enum: [CONFIRMATION_REQUIRED]}
+        email: {type: string, format: email, description: Lowercased e-mail the code was sent to}
+        codeDelivery:
+          type: object
+          required: [medium, destination]
+          properties:
+            medium: {type: string, enum: [EMAIL]}
+            destination: {type: string, example: 'j***@gmail.com', description: Masked e-mail address}
+    ConfirmRequest:
+      type: object
+      additionalProperties: false
+      required: [email, code]
+      properties:
+        email: {type: string, format: email}
+        code: {type: string, pattern: '^[0-9]{6}$', example: '123456'}
+    ConfirmResponse:
+      type: object
+      required: [status]
+      properties:
+        status: {type: string, enum: [CONFIRMED]}
+    ResendCodeRequest:
+      type: object
+      additionalProperties: false
+      required: [email]
+      properties:
+        email: {type: string, format: email}
+    ResendCodeResponse:
+      type: object
+      required: [status]
+      description: Same body whether or not a signup is pending.
+      properties:
+        status: {type: string, enum: [SENT_IF_PENDING]}
+    AuthConfig:
+      type: object
+      required: [region, clientId, hostedUiDomain, googleEnabled, callbackPath]
+      description: Public settings. Never contains a secret or the user pool id.
+      properties:
+        region: {type: string, example: us-east-1}
+        clientId: {type: string, description: 'Cognito app client id (public client without secret)'}
+        hostedUiDomain:
+          type: string
+          nullable: true
+          example: pfe-connect-123456789012.auth.us-east-1.amazoncognito.com
+          description: Full host name of the Cognito hosted UI, without scheme. Null when there is none.
+        googleEnabled: {type: boolean, description: True when Google sign-in is configured}
+        callbackPath: {type: string, enum: [/auth/callback], description: 'Redirect path of the frontend, appended to PUBLIC_APP_URL'}
+    CompleteProfileRequest:
+      description: >-
+        Role-specific body without `email` and `password` (the e-mail comes from the token). RESP and ADM
+        are accepted by the schema only to be refused with 403 ROLE_NOT_ALLOWED.
+      oneOf:
+        - $ref: '#/components/schemas/CompleteProfileStudent'
+        - $ref: '#/components/schemas/CompleteProfileCompany'
+        - $ref: '#/components/schemas/CompleteProfileTeacher'
+        - $ref: '#/components/schemas/CompleteProfileForbiddenRole'
+      discriminator:
+        propertyName: role
+        mapping:
+          ETU: '#/components/schemas/CompleteProfileStudent'
+          ENT: '#/components/schemas/CompleteProfileCompany'
+          ENS: '#/components/schemas/CompleteProfileTeacher'
+          RESP: '#/components/schemas/CompleteProfileForbiddenRole'
+          ADM: '#/components/schemas/CompleteProfileForbiddenRole'
+    CompleteProfileStudent:
+      type: object
+      additionalProperties: false
+      description: SignupStudent without email and password
+      required: [role, firstName, lastName, etab, department, specialty, gouvernorat]
+      properties:
+        role: {type: string, enum: [ETU]}
+        firstName: {type: string}
+        lastName: {type: string}
+        etab: {type: string, description: 'Institution id: the id of an item of GET /v1/reference/institutions'}
+        department: {type: string, description: 'SHORT department code (see GET /v1/reference/departments)'}
+        specialty: {type: string, description: 'SHORT specialty code (see GET /v1/reference/specialties)'}
+        skills: {type: array, items: {type: string}}
+        gouvernorat: {type: string}
+    CompleteProfileCompany:
+      type: object
+      additionalProperties: false
+      description: SignupCompany without email and password
+      required: [role, firstName, lastName, companyName]
+      properties:
+        role: {type: string, enum: [ENT]}
+        firstName: {type: string}
+        lastName: {type: string}
+        companyName: {type: string}
+    CompleteProfileTeacher:
+      type: object
+      additionalProperties: false
+      description: SignupTeacher without email and password
+      required: [role, firstName, lastName, etab]
+      properties:
+        role: {type: string, enum: [ENS]}
+        firstName: {type: string}
+        lastName: {type: string}
+        etab: {type: string}
+        expertise: {type: array, items: {type: string}}
+    CompleteProfileForbiddenRole:
+      type: object
+      additionalProperties: true
+      description: A body naming a role that cannot be self-assigned. Always answered 403 ROLE_NOT_ALLOWED.
+      required: [role]
+      properties:
+        role: {type: string, enum: [RESP, ADM]}
+    CompleteProfileResponse:
+      type: object
+      required: [user]
+      properties:
+        user: {$ref: '#/components/schemas/User'}
     ProfileUpdate:
       type: object
       additionalProperties: false
+      description: >-
+        Partial update. Fields accepted per role: ETU firstName, lastName, department, specialty, skills,
+        gouvernorat, bio, links; ENT firstName, lastName, companyName, bio, links; ENS, RESP and ADM
+        firstName, lastName, bio, links. Any other field is a 400 VALIDATION_ERROR.
       properties:
         firstName: {type: string}
         lastName: {type: string}
         department: {type: string, description: 'SHORT department code (see GET /v1/reference/departments), not the id or the name'}
         specialty: {type: string, description: 'SHORT specialty code (see GET /v1/reference/specialties), not the id or the name'}
-        skills: {type: array, items: {type: string}}
+        skills: {type: array, maxItems: 10, items: {type: string}, description: 'Normalized lowercase, at most 10, replaced as a whole'}
         gouvernorat: {type: string}
         companyName: {type: string}
+        bio: {type: string, minLength: 0, maxLength: 500, description: 'Up to 500 characters. An empty string clears the bio'}
+        links:
+          $ref: '#/components/schemas/ProfileLinksInput'
+    ProfileLinksInput:
+      type: object
+      additionalProperties: false
+      description: >-
+        Each key is optional. A key that is sent is set, a key sent as an empty string is removed, a key that
+        is not sent is unchanged. https only, at most 200 characters, no credentials in the URL; the
+        patterns describe the normalized form (scheme and host lowercase).
+      properties:
+        linkedin: {type: string, maxLength: 200, pattern: '^$|^https://(www\.)?linkedin\.com([/?#]\S*)?$', example: 'https://www.linkedin.com/in/someone'}
+        github: {type: string, maxLength: 200, pattern: '^$|^https://(www\.)?github\.com([/?#]\S*)?$', example: 'https://github.com/someone'}
+        portfolio: {type: string, maxLength: 200, pattern: '^$|^https://[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]{1,5})?([/?#]\S*)?$', example: 'https://someone.dev'}
+    ProfileLinks:
+      type: object
+      additionalProperties: false
+      description: Links of the profile. A key that is not set is absent (never an empty string). Always returned, {} when empty.
+      properties:
+        linkedin: {type: string, maxLength: 200, pattern: '^https://(www\.)?linkedin\.com([/?#]\S*)?$'}
+        github: {type: string, maxLength: 200, pattern: '^https://(www\.)?github\.com([/?#]\S*)?$'}
+        portfolio: {type: string, maxLength: 200, pattern: '^https://[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]{1,5})?([/?#]\S*)?$'}
+    CvInfo:
+      type: object
+      required: [fileName, size, uploadedAt]
+      description: Metadata of a CV. Never contains the S3 key.
+      properties:
+        fileName: {type: string, minLength: 1, maxLength: 150, description: 'Original file name sent at confirmation, sanitized'}
+        size: {type: integer, minimum: 1, maximum: 5242880, description: Size in bytes}
+        uploadedAt: {type: string, format: date-time, description: 'Time the file reached S3 (last-modified of the object at confirmation)'}
+    CvConfirmRequest:
+      type: object
+      additionalProperties: false
+      required: [fileName]
+      properties:
+        fileName: {type: string, minLength: 1, maxLength: 150, description: 'Original file name of the uploaded PDF. Sanitized by the server (base name only, no path separators or control characters, trimmed); 400 when empty once sanitized'}
     ExpertiseUpdate:
       type: object
       additionalProperties: false
@@ -1698,16 +2762,20 @@ components:
     # ------------------------------------------------------------- offers
     Offer:
       type: object
-      required: [offerId, companyId, title, description, status, createdAt]
+      required: [offerId, companyId, title, description, workMode, status, createdAt]
       properties:
         offerId: {type: string, format: uuid}
-        companyId: {type: string, format: uuid}
+        companyId: {type: string, format: uuid, description: 'Cognito sub of the company'}
+        companyName:
+          type: string
+          description: Snapshot of the company name copied from the company profile when the offer is created. Not updated when the profile changes.
         title: {type: string}
         description: {type: string}
         keywords: {type: array, items: {type: string}}
         skills: {type: array, items: {type: string}}
         gouvernorat: {type: string}
         durationWeeks: {type: integer, minimum: 1}
+        workMode: {$ref: '#/components/schemas/WorkMode'}
         status: {$ref: '#/components/schemas/OfferStatus'}
         similar:
           type: array
@@ -1731,6 +2799,10 @@ components:
         skills: {type: array, items: {type: string}}
         gouvernorat: {type: string}
         durationWeeks: {type: integer, minimum: 1}
+        workMode:
+          allOf:
+            - $ref: '#/components/schemas/WorkMode'
+          description: Optional, default ONSITE.
     OfferUpdate:
       type: object
       additionalProperties: false
@@ -1741,6 +2813,7 @@ components:
         skills: {type: array, items: {type: string}}
         gouvernorat: {type: string}
         durationWeeks: {type: integer, minimum: 1}
+        workMode: {$ref: '#/components/schemas/WorkMode'}
         status: {$ref: '#/components/schemas/OfferStatus'}
     Recommendation:
       type: object
@@ -1755,39 +2828,126 @@ components:
     # ------------------------------------------------------- applications
     Application:
       type: object
-      required: [studentId, offerId, status, createdAt]
+      required: [studentId, offerId, status, cvAvailable, createdAt]
+      description: >-
+        Fields marked "snapshot" are copied when the student applies and are NOT updated when the offer,
+        the company profile or the student profile change. The company never receives the student's
+        e-mail address or phone number.
       properties:
-        studentId: {type: string, format: uuid}
+        studentId: {type: string, format: uuid, description: 'Cognito sub of the student'}
         offerId: {type: string, format: uuid}
-        companyId: {type: string, format: uuid}
+        companyId: {type: string, format: uuid, description: 'Cognito sub of the company'}
         status: {$ref: '#/components/schemas/ApplicationStatus'}
+        offerTitle: {type: string, description: Snapshot of the offer title (student's list)}
+        companyName: {type: string, description: Snapshot of the company name (student's list)}
+        studentName: {type: string, description: 'Snapshot of "firstName lastName" of the student (company list)'}
+        specialty: {type: string, description: Snapshot of the student's specialty code (company list)}
+        skills: {type: array, items: {type: string}, description: Snapshot of the student's skills (company list)}
+        gouvernorat: {type: string, description: Snapshot of the student's gouvernorat (company list)}
+        etab: {type: string, description: Snapshot of the student's institution id (company list)}
+        cvAvailable:
+          type: boolean
+          description: >-
+            True when the student has a CV. Set from the student's profile when the application is created,
+            then kept in step on the student's ACTIVE applications (PENDING, VIEWED, IN_PROGRESS, ACCEPTED)
+            by POST /v1/me/cv/confirm (true) and DELETE /v1/me/cv (false). Applications that are no longer
+            active keep their last value. The UI shows the CV button when true; GET .../cv-url remains the
+            authority (404 CV_NOT_FOUND when there is no CV).
         createdAt: {type: string, format: date-time}
         updatedAt: {type: string, format: date-time}
         viewedAt: {type: string, format: date-time}
+    ApplicationSummary:
+      type: object
+      required: [toProcessTotal, perOffer]
+      properties:
+        toProcessTotal: {type: integer, minimum: 0, description: Sum of toProcess over all offers of the caller}
+        perOffer:
+          type: array
+          items:
+            type: object
+            required: [offerId, total, toProcess]
+            properties:
+              offerId: {type: string, format: uuid}
+              total: {type: integer, minimum: 0, description: 'Applications of the offer, any status'}
+              toProcess: {type: integer, minimum: 0, description: Applications in status PENDING or VIEWED}
     ApplicationActionRequest:
       type: object
       additionalProperties: false
       required: [action]
       properties:
         action: {$ref: '#/components/schemas/ApplicationAction'}
+    CandidateProfile:
+      type: object
+      additionalProperties: false
+      required: [studentId, firstName, lastName, etab, skills, bio, links, cv, application]
+      description: >-
+        What a company sees of an applicant, read LIVE from the student's profile (not the Application
+        snapshots). It never contains the e-mail, the phone, any ID number or birth data, any convention
+        field, the account creation date or the S3 key of the CV.
+      properties:
+        studentId: {type: string, format: uuid, description: 'Cognito sub of the student'}
+        firstName: {type: string}
+        lastName: {type: string}
+        etab: {type: string, description: Institution id}
+        institutionName: {type: string, description: 'Name of the institution (Reference ETAB). Absent when the institution no longer exists'}
+        department: {type: string, description: 'SHORT department code, as in User'}
+        specialty: {type: string, description: 'SHORT specialty code, as in User'}
+        gouvernorat: {type: string}
+        skills: {type: array, items: {type: string}, description: '[] when none'}
+        bio: {type: string, maxLength: 500, description: '"" when empty'}
+        links:
+          $ref: '#/components/schemas/ProfileLinks'
+        cv:
+          type: object
+          nullable: true
+          description: Metadata of the student's current CV, or null. The file is downloaded with getApplicationCvUrl.
+          allOf:
+            - $ref: '#/components/schemas/CvInfo'
+        application:
+          type: object
+          required: [status, createdAt]
+          properties:
+            status: {$ref: '#/components/schemas/ApplicationStatus'}
+            createdAt: {type: string, format: date-time}
 
     # -------------------------------------------------------- conventions
     Convention:
       type: object
-      required: [conventionId, studentId, companyId, offerId, etab, state, createdAt]
+      required: [conventionId, studentId, companyId, offerId, etab, state, templateVersion, completion, documentHash, signatures, createdAt]
       properties:
         conventionId: {type: string, format: uuid}
-        studentId: {type: string, format: uuid}
-        companyId: {type: string, format: uuid}
+        studentId: {type: string, format: uuid, description: 'Cognito sub of the student'}
+        companyId: {type: string, format: uuid, description: 'Cognito sub of the company'}
         offerId: {type: string, format: uuid}
         etab: {type: string}
+        studentName: {type: string, description: Snapshot of the student's name copied when the convention is created. Not updated afterwards.}
+        companyName: {type: string, description: Snapshot of the company name copied when the convention is created. Not updated afterwards.}
+        offerTitle: {type: string, description: Snapshot of the offer title copied when the convention is created. Not updated afterwards.}
         state: {$ref: '#/components/schemas/ConventionState'}
-        renderedText: {type: string}
-        templateVersion: {type: integer}
-        pdfSha256: {type: string}
-        finalSha256: {type: string}
-        shortRef: {type: string}
-        currentActorId: {type: string, description: 'Student or company id, or RESP#{etab}; absent once APPROVED'}
+        templateVersion: {type: integer, minimum: 1, description: Version of the template the convention was created with}
+        templateSnapshot:
+          description: Full copy of the template at creation (STATIC values and, after a correction, the corrected STATIC values and articles). Absent from listConventions.
+          allOf:
+            - $ref: '#/components/schemas/ConventionTemplate'
+        values:
+          type: object
+          additionalProperties: {type: string}
+          description: >-
+            Value of every STUDENT and COMPANY field and the resolved value of every AUTO field, by field key
+            (STATIC values live in templateSnapshot). Missing key = empty. Sensitive fields are included only
+            because the caller is one of the three signatories; never copied to notifications, logs, events
+            or the public verification. Absent from listConventions.
+        completion: {$ref: '#/components/schemas/ConventionCompletion'}
+        documentHash: {type: string, pattern: '^[0-9a-f]{64}$', description: 'SHA-256 of the canonical serialization (schema.md section 11), recomputed on every change'}
+        frozenHash: {type: string, pattern: '^[0-9a-f]{64}$', description: Set by the first signature (= documentHash then); removed by reject and request-modification}
+        frozenAt: {type: string, format: date-time}
+        signatures:
+          type: array
+          items: {$ref: '#/components/schemas/ConventionSignature'}
+        pdfSha256: {type: string, deprecated: true, description: 'Deprecated, no longer written: signatures are bound to documentHash'}
+        finalSha256: {type: string, description: SHA-256 of the final PDF bytes (set at APPROVED)}
+        shortRef: {type: string, example: PFE-2026-0001, description: 'PFE-{year}-{4-digit sequence per institution}, assigned at the first approval'}
+        currentActorId: {type: string, description: 'Student or company id, or RESP#{etab} (also in DRAFT); absent once APPROVED'}
         stepSince: {type: string, format: date-time}
         rejectionReason: {type: string}
         approvedAt: {type: string, format: date-time}
@@ -1795,6 +2955,7 @@ components:
     ConventionEvent:
       type: object
       required: [conventionId, timestamp, type, actorId, actorRole]
+      description: Audit entry. Never contains field values (only counts and hashes).
       properties:
         conventionId: {type: string, format: uuid}
         timestamp: {type: string, format: date-time}
@@ -1803,8 +2964,11 @@ components:
         actorRole: {$ref: '#/components/schemas/Role'}
         fromState: {$ref: '#/components/schemas/ConventionState'}
         toState: {$ref: '#/components/schemas/ConventionState'}
-        pdfSha256: {type: string}
-        reason: {type: string}
+        pdfSha256: {type: string, description: 'documentHash signed (SIGNED, APPROVED). Name kept from contract-v1'}
+        fieldCount: {type: integer, minimum: 0, description: FIELDS_UPDATED only. Number of fields changed}
+        oldHash: {type: string, description: MODIFIED (frozen hash cancelled) and CORRECTED (hash before). Full SHA-256 hex; clients may show the first 8 characters}
+        newHash: {type: string, description: CORRECTED only. Hash after the correction}
+        reason: {type: string, description: REJECTED (mandatory) and MODIFIED (optional)}
     ConventionDetail:
       allOf:
         - $ref: '#/components/schemas/Convention'
@@ -1816,9 +2980,16 @@ components:
     ConventionCorrection:
       type: object
       additionalProperties: false
-      required: [renderedText]
+      minProperties: 1
       properties:
-        renderedText: {type: string, minLength: 1}
+        staticValues:
+          type: object
+          additionalProperties: {type: string, maxLength: 5000}
+          description: New values of STATIC fields of this convention's snapshot, by key
+        articles:
+          type: array
+          description: Replaces the whole list of articles of this convention's snapshot
+          items: {$ref: '#/components/schemas/ConventionArticle'}
     RejectRequest:
       type: object
       additionalProperties: false
@@ -1827,18 +2998,183 @@ components:
         reason: {type: string, minLength: 1, maxLength: 1000}
     ConventionTemplate:
       type: object
-      required: [version, text]
+      required: [etab, version, createdAt, header, title, sections, articles, signatories, footer]
       properties:
         etab: {type: string}
         version: {type: integer, minimum: 1}
-        text: {type: string, description: 'Text with {{placeholders}}'}
         createdAt: {type: string, format: date-time}
+        header: {$ref: '#/components/schemas/TemplateHeader'}
+        title: {type: string, minLength: 1}
+        sections:
+          type: array
+          minItems: 1
+          items: {$ref: '#/components/schemas/TemplateSection'}
+        articles:
+          type: array
+          items: {$ref: '#/components/schemas/ConventionArticle'}
+        signatories:
+          type: array
+          minItems: 3
+          maxItems: 3
+          items: {$ref: '#/components/schemas/TemplateSignatory'}
+        footer: {$ref: '#/components/schemas/TemplateFooter'}
     ConventionTemplateInput:
       type: object
       additionalProperties: false
-      required: [text]
+      required: [header, title, sections, articles, signatories, footer]
       properties:
-        text: {type: string, minLength: 1}
+        header: {$ref: '#/components/schemas/TemplateHeader'}
+        title: {type: string, minLength: 1}
+        sections:
+          type: array
+          minItems: 1
+          items: {$ref: '#/components/schemas/TemplateSection'}
+        articles:
+          type: array
+          items: {$ref: '#/components/schemas/ConventionArticle'}
+        signatories:
+          type: array
+          minItems: 3
+          maxItems: 3
+          items: {$ref: '#/components/schemas/TemplateSignatory'}
+        footer: {$ref: '#/components/schemas/TemplateFooter'}
+    TemplateHeader:
+      type: object
+      additionalProperties: false
+      required: [lines]
+      properties:
+        lines: {type: array, items: {type: string}}
+        logoKey: {type: string, description: S3 key of the institution logo}
+    TemplateSection:
+      type: object
+      additionalProperties: false
+      required: [id, title, fields]
+      properties:
+        id: {type: string, minLength: 1, maxLength: 64}
+        title: {type: string, minLength: 1}
+        fields:
+          type: array
+          minItems: 1
+          items: {$ref: '#/components/schemas/TemplateField'}
+    TemplateFieldType:
+      type: string
+      enum: [text, email, phone, date, textarea, number]
+    TemplateFieldSource:
+      type: string
+      description: >-
+        STATIC (value fixed in the template), AUTO (resolved from the binding when the convention is
+        created), STUDENT or COMPANY (filled by that party).
+      enum: [STATIC, AUTO, STUDENT, COMPANY]
+    AutoBinding:
+      type: string
+      enum:
+        - student.fullName
+        - student.firstName
+        - student.lastName
+        - student.email
+        - student.specialty
+        - student.department
+        - student.gouvernorat
+        - institution.name
+        - company.name
+        - company.contactName
+        - company.email
+        - offer.title
+        - offer.durationWeeks
+        - offer.gouvernorat
+        - offer.workMode
+    TemplateField:
+      type: object
+      additionalProperties: false
+      required: [key, label, type, source]
+      description: >-
+        value is mandatory for STATIC and forbidden otherwise; binding is mandatory for AUTO and forbidden
+        otherwise. required counts for completion only on STUDENT and COMPANY fields.
+      properties:
+        key: {type: string, pattern: '^[A-Za-z0-9_]+$', minLength: 1, maxLength: 64, description: Unique in the whole template}
+        label: {type: string, minLength: 1, maxLength: 200}
+        type: {$ref: '#/components/schemas/TemplateFieldType'}
+        source: {$ref: '#/components/schemas/TemplateFieldSource'}
+        value: {type: string, minLength: 1, maxLength: 5000}
+        binding: {$ref: '#/components/schemas/AutoBinding'}
+        required: {type: boolean, default: false}
+        sensitive: {type: boolean, default: false}
+        placeholder: {type: string, maxLength: 200}
+        helpText: {type: string, maxLength: 500}
+    ConventionArticle:
+      type: object
+      additionalProperties: false
+      required: [id, title, text]
+      properties:
+        id: {type: string, minLength: 1, maxLength: 64}
+        title: {type: string, minLength: 1}
+        text: {type: string, maxLength: 20000}
+    SignatoryRole:
+      type: string
+      enum: [ETU, ENT, RESP]
+    TemplateSignatory:
+      type: object
+      additionalProperties: false
+      required: [role, label]
+      properties:
+        role: {$ref: '#/components/schemas/SignatoryRole'}
+        label: {type: string, minLength: 1}
+        hint: {type: string}
+    TemplateFooter:
+      type: object
+      additionalProperties: false
+      required: [code, revision, edition]
+      properties:
+        code: {type: string}
+        revision: {type: string}
+        edition: {type: string}
+    ConventionFieldsUpdate:
+      type: object
+      additionalProperties: false
+      required: [values]
+      properties:
+        values:
+          type: object
+          minProperties: 1
+          additionalProperties: {type: string, maxLength: 2000}
+          description: Field key to new value (empty string clears the value)
+    ModificationRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        reason: {type: string, minLength: 1, maxLength: 1000}
+    ConventionProgress:
+      type: object
+      required: [done, total]
+      properties:
+        done: {type: integer, minimum: 0}
+        total: {type: integer, minimum: 0}
+    ConventionCompletion:
+      type: object
+      required: [student, company, complete]
+      description: Counts REQUIRED STUDENT and COMPANY fields only. complete is true when both are done = total.
+      properties:
+        student: {$ref: '#/components/schemas/ConventionProgress'}
+        company: {$ref: '#/components/schemas/ConventionProgress'}
+        complete: {type: boolean}
+    ConventionSignature:
+      type: object
+      required: [role, signerId, signedAt, hash]
+      properties:
+        role: {$ref: '#/components/schemas/SignatoryRole'}
+        signerId: {type: string, description: 'User id of the signer'}
+        signedAt: {type: string, format: date-time}
+        hash: {type: string, pattern: '^[0-9a-f]{64}$', description: documentHash signed}
+    ConventionPdfUrl:
+      type: object
+      required: [url, expiresIn, kind]
+      properties:
+        url: {type: string, format: uri}
+        expiresIn: {type: integer, example: 300}
+        kind:
+          type: string
+          description: FINAL (APPROVED, signatures table, QR code, hash) or PREVIEW (any other state, watermark "Document non signé")
+          enum: [FINAL, PREVIEW]
     DeadlineSettings:
       type: object
       additionalProperties: false
@@ -1852,7 +3188,7 @@ components:
       type: object
       required: [userId, firstName, lastName]
       properties:
-        userId: {type: string, format: uuid}
+        userId: {type: string, format: uuid, description: 'Cognito sub of the teacher'}
         firstName: {type: string}
         lastName: {type: string}
         etab: {type: string}
@@ -1860,11 +3196,19 @@ components:
     Supervision:
       type: object
       required: [studentId, teacherId, status]
+      description: >-
+        Names and titles are snapshots copied when the supervision record is created (student request or
+        direct assignment) and are not updated when the profiles or the offer change.
       properties:
-        studentId: {type: string, format: uuid}
-        teacherId: {type: string, format: uuid}
+        studentId: {type: string, format: uuid, description: 'Cognito sub of the student'}
+        teacherId: {type: string, format: uuid, description: 'Cognito sub of the teacher'}
         status: {$ref: '#/components/schemas/SupervisionStatus'}
         etab: {type: string}
+        studentName: {type: string, description: Snapshot}
+        specialty: {type: string, description: Snapshot of the student's specialty code}
+        teacherName: {type: string, description: Snapshot}
+        subjectTitle: {type: string, description: Snapshot of the title of the internship offer of the student}
+        companyName: {type: string, description: Snapshot}
         requestedAt: {type: string, format: date-time}
         respondedAt: {type: string, format: date-time}
         assignedBy: {type: string, format: uuid}
@@ -1873,7 +3217,7 @@ components:
       additionalProperties: false
       required: [teacherId]
       properties:
-        teacherId: {type: string, format: uuid}
+        teacherId: {type: string, format: uuid, description: 'Cognito sub of the teacher'}
     SupervisionRespondRequest:
       type: object
       additionalProperties: false
@@ -1885,21 +3229,55 @@ components:
       additionalProperties: false
       required: [teacherId]
       properties:
-        teacherId: {type: string, format: uuid}
+        teacherId: {type: string, format: uuid, description: 'Cognito sub of the teacher'}
+    SupervisionMe:
+      type: object
+      required: [supervision]
+      properties:
+        supervision:
+          type: object
+          nullable: true
+          description: The student's supervision record, whatever its status, or null when there is none.
+          allOf:
+            - $ref: '#/components/schemas/Supervision'
 
     # ------------------------------------------------------------ journals
     JournalEntry:
       type: object
-      required: [studentId, week, content, submittedAt, validated]
+      required: [studentId, week, content, submittedAt, validated, state, changeHistory]
       properties:
-        studentId: {type: string, format: uuid}
+        studentId: {type: string, format: uuid, description: 'Cognito sub of the student'}
         week: {type: string, example: 2026-W42}
         content: {type: string}
         submittedAt: {type: string, format: date-time}
-        validated: {type: boolean}
+        state: {$ref: '#/components/schemas/JournalState'}
+        validated:
+          type: boolean
+          description: Kept for compatibility. True only when state is VALIDATED.
         validatedBy: {type: string}
         validatedAt: {type: string, format: date-time}
+        comment: {type: string, description: Optional comment left by the company when validating}
+        changeRequest:
+          description: Present only while state is CHANGES_REQUESTED.
+          allOf:
+            - $ref: '#/components/schemas/JournalChangeRequest'
+        changeHistory:
+          type: array
+          description: Resolved change requests, oldest first. Empty when there never was one.
+          items: {$ref: '#/components/schemas/JournalChangeHistoryItem'}
+    JournalChangeRequest:
+      type: object
+      required: [comment, requestedAt]
+      properties:
         comment: {type: string}
+        requestedAt: {type: string, format: date-time}
+    JournalChangeHistoryItem:
+      type: object
+      required: [comment, requestedAt, resolvedAt]
+      properties:
+        comment: {type: string}
+        requestedAt: {type: string, format: date-time}
+        resolvedAt: {type: string, format: date-time, description: Time the student saved the corrected entry}
     JournalEntryInput:
       type: object
       additionalProperties: false
@@ -1911,18 +3289,32 @@ components:
       additionalProperties: false
       properties:
         comment: {type: string, maxLength: 1000}
+    RequestChangesBody:
+      type: object
+      additionalProperties: false
+      required: [comment]
+      properties:
+        comment: {type: string, minLength: 1, maxLength: 1000}
 
     # ------------------------------------------------------------- reports
     Report:
       type: object
       required: [studentId, version, status, submittedAt]
+      description: >-
+        title, studentName, companyName, teacherName and offerTitle are snapshots written when the S3 event
+        creates the version. They are not updated when the profiles or the offer change.
       properties:
-        studentId: {type: string, format: uuid}
+        studentId: {type: string, format: uuid, description: 'Cognito sub of the student'}
         version: {type: integer, minimum: 1}
+        title: {type: string, description: Title given by the student when asking for the upload URL; absent when none was given}
+        studentName: {type: string, description: Snapshot}
+        companyName: {type: string, description: Snapshot}
+        teacherName: {type: string, description: Snapshot}
+        offerTitle: {type: string, description: Snapshot}
         sha256: {type: string}
         status: {$ref: '#/components/schemas/ReportStatus'}
-        companyId: {type: string, format: uuid}
-        teacherId: {type: string, format: uuid}
+        companyId: {type: string, format: uuid, description: 'Cognito sub of the company'}
+        teacherId: {type: string, format: uuid, description: 'Cognito sub of the teacher'}
         companyDecision: {$ref: '#/components/schemas/ReportDecision'}
         teacherDecision: {$ref: '#/components/schemas/ReportDecision'}
         companyComment: {type: string}
@@ -1935,6 +3327,11 @@ components:
       properties:
         decision: {$ref: '#/components/schemas/ReportDecision'}
         comment: {type: string, maxLength: 2000, description: Mandatory when decision is CHANGES_REQUESTED}
+    ReportUploadRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        title: {type: string, minLength: 1, maxLength: 200}
 
     # ------------------------------------------------------ notifications
     Notification:
@@ -1945,16 +3342,29 @@ components:
         createdAt: {type: string, format: date-time}
         type: {$ref: '#/components/schemas/NotificationType'}
         title: {type: string}
-        body: {type: string}
+        body: {type: string, description: 'Fixed text per type. Never contains user-written content (comments, names, titles); it only points to the page.'}
         refType: {$ref: '#/components/schemas/NotificationRefType'}
-        refId: {type: string, description: 'Id of the referenced object. For DEPARTMENT_WITHOUT_SPECIALTY (refType INSTITUTION) it is the department id, e.g. ETAB1#INFO'}
+        refId:
+          type: string
+          description: >-
+            Id of the referenced object. APPLICATION: {offerId}#{studentId}. JOURNAL: {studentId}#{week}.
+            REPORT: {studentId}#{version}. SUPERVISION: studentId. CONVENTION: conventionId. OFFER: offerId.
+            USER: userId. INSTITUTION: institution id; for DEPARTMENT_WITHOUT_SPECIALTY it is the department
+            id, e.g. ETAB1#INFO.
         level: {$ref: '#/components/schemas/NotificationLevel'}
         read: {type: boolean}
+    NotificationReadAllResult:
+      type: object
+      required: [updated]
+      properties:
+        updated: {type: integer, minimum: 0, description: Number of notifications switched from unread to read}
 
     # -------------------------------------------------------------- verify
     VerifyResult:
       type: object
+      additionalProperties: false
       required: [verified, message]
+      description: Public response. Never contains field values, nor student or company names.
       properties:
         verified: {type: boolean}
         message: {type: string, example: Convention vérifiée et validée}
@@ -1999,6 +3409,19 @@ components:
       properties:
         id: {type: string}
         name: {type: string}
+        counts:
+          description: Present only on GET /v1/admin/institutions?include=counts
+          allOf:
+            - $ref: '#/components/schemas/InstitutionCounts'
+    InstitutionCounts:
+      type: object
+      required: [departments, specialties, responsables, teachers, students]
+      properties:
+        departments: {type: integer, minimum: 0}
+        specialties: {type: integer, minimum: 0}
+        responsables: {type: integer, minimum: 0, description: Users with role RESP in the institution}
+        teachers: {type: integer, minimum: 0, description: Users with role ENS in the institution}
+        students: {type: integer, minimum: 0, description: Users with role ETU in the institution}
     InstitutionInput:
       type: object
       additionalProperties: false

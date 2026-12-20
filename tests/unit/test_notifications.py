@@ -6,8 +6,8 @@ from pathlib import Path
 from urllib.parse import quote
 
 os.environ.update({
-    "JWT_SECRET": "test-secret",
     "TABLE_NOTIFICATIONS": "pfe-connect-Notifications",
+    "TABLE_USERS": "pfe-connect-Users",
     "AWS_DEFAULT_REGION": "us-east-1",
     "AWS_ACCESS_KEY_ID": "testing",
     "AWS_SECRET_ACCESS_KEY": "testing",
@@ -21,8 +21,8 @@ from moto import mock_aws
 LAMBDAS = Path(__file__).resolve().parents[2] / "lambdas"
 sys.path.insert(0, str(LAMBDAS))
 
-from common import auth as authlib  # noqa: E402
 from common import db  # noqa: E402
+from support import claims_event, ensure_profile, token_for  # noqa: E402
 
 _spec = importlib.util.spec_from_file_location(
     "notifications_handler", LAMBDAS / "notifications" / "handler.py")
@@ -34,7 +34,7 @@ ALICE, BOB = "user-alice", "user-bob"
 
 
 def token(user_id, role="ETU"):
-    return authlib.sign_token({"sub": user_id, "role": role})
+    return token_for(user_id, role)
 
 
 def seed(res, user_id, n, prefix="n", **extra):
@@ -63,18 +63,24 @@ def aws():
             AttributeDefinitions=[{"AttributeName": "userId", "AttributeType": "S"},
                                   {"AttributeName": "sk", "AttributeType": "S"}],
             BillingMode="PAY_PER_REQUEST")
+        ddb.create_table(
+            TableName="pfe-connect-Users",
+            KeySchema=[{"AttributeName": "userId", "KeyType": "HASH"}],
+            AttributeDefinitions=[{"AttributeName": "userId", "AttributeType": "S"}],
+            BillingMode="PAY_PER_REQUEST")
         db._resource = None
         db._client = None
         yield boto3.resource("dynamodb", region_name="us-east-1")
 
 
 def call(route, tok=None, query=None, path=None):
+    ensure_profile(tok)
     event = {
         "routeKey": route,
-        "headers": {"authorization": f"Bearer {tok}"} if tok else {},
+        "headers": {},
         "queryStringParameters": query,
         "pathParameters": path,
-        "requestContext": {"requestId": "test-req"},
+        "requestContext": {"requestId": "test-req", **claims_event(tok)},
     }
     res = notif.handler(event, None)
     return res["statusCode"], json.loads(res["body"])
@@ -216,3 +222,41 @@ def test_encoded_and_decoded_id(aws):
     assert "%23" in quote(b, safe="")
     assert read(token(ALICE), b)[1]["read"] is True  # decoded
     assert read(token(ALICE), quote(a, safe=""))[0] == 200  # still fine
+
+
+# --------------------------------------------------------------- mark all read
+def read_all(tok):
+    return call("POST /v1/notifications/read-all", tok)
+
+
+def test_read_all_marks_only_the_callers_unread_items(aws):
+    first, *_ = seed(aws, ALICE, 4)
+    aws.Table(TABLE).update_item(Key={"userId": ALICE, "sk": first}, UpdateExpression="SET #r = :t",
+                                 ExpressionAttributeNames={"#r": "read"},
+                                 ExpressionAttributeValues={":t": True})
+    bob = seed(aws, BOB, 2, prefix="b")
+    assert read_all(token(ALICE)) == (200, {"updated": 3})
+    assert all(i["read"] for i in list_(token(ALICE))[1]["items"])
+    for sk in bob:  # another user's items are never touched
+        assert aws.Table(TABLE).get_item(Key={"userId": BOB, "sk": sk})["Item"]["read"] is False
+
+
+def test_read_all_is_idempotent_and_creates_nothing(aws):
+    seed(aws, ALICE, 2)
+    assert read_all(token(ALICE)) == (200, {"updated": 2})
+    assert read_all(token(ALICE)) == (200, {"updated": 0})
+    assert read_all(token("nobody")) == (200, {"updated": 0})
+    assert aws.Table(TABLE).scan()["Count"] == 2  # no upsert for a user without notifications
+
+
+def test_read_all_keeps_the_other_attributes(aws):
+    sk = seed(aws, ALICE, 1)[0]
+    read_all(token(ALICE))
+    stored = aws.Table(TABLE).get_item(Key={"userId": ALICE, "sk": sk})["Item"]
+    assert stored["read"] is True and stored["ttl"] == 1_900_000_000 and stored["title"] == "title 0"
+
+
+def test_read_all_requires_authentication_and_is_open_to_every_role(aws):
+    assert read_all(None)[0] == 401
+    for role in ("ETU", "ENT", "ENS", "RESP", "ADM"):
+        assert read_all(token("u1", role)) == (200, {"updated": 0})

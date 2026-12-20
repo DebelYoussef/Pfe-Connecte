@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { CalendarDays, Clock, MapPin, Plus, Search } from "lucide-react";
 import ErrorBanner from "../../components/ErrorBanner";
@@ -10,11 +10,9 @@ import StatusBadge from "../../components/ui/StatusBadge";
 import Toast from "../../components/ui/Toast";
 import {
   COMPANY_OFFER_FILTERS,
-  getMyOfferStats,
-  getOfferApplicationCounts,
-  listMyOffers,
   updateOffer,
 } from "../../services.company";
+import { useCompanyData } from "./CompanyDataContext";
 
 const WORK_MODE_LABELS = {
   ONSITE: "Sur site",
@@ -82,92 +80,63 @@ function Stat({ label, value }) {
 }
 
 export default function CompanyOffers() {
+  const { offers, offersLoading, offersError, refreshOffers, replaceOffer } = useCompanyData();
   const [status, setStatus] = useState("");
   const [search, setSearch] = useState("");
-  const [offers, setOffers] = useState([]);
-  const [stats, setStats] = useState({ total: 0, open: 0, filled: 0, closed: 0 });
-  const [applicationCounts, setApplicationCounts] = useState({});
-  const [nextCursor, setNextCursor] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState(null);
-  const [reloadKey, setReloadKey] = useState(0);
   const [dialog, setDialog] = useState(null);
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState("");
 
-  const load = useCallback(
-    async ({ keepError = false } = {}) => {
-      if (!keepError) setError(null);
-      setLoading(true);
-      try {
-        const page = await listMyOffers({ status: status || undefined, limit: 5 });
-        setOffers(page.items);
-        setNextCursor(page.nextCursor);
-        setStats(getMyOfferStats());
-        setApplicationCounts(getOfferApplicationCounts());
-      } catch (loadError) {
-        setError(loadError);
-      } finally {
-        setLoading(false);
-      }
-    },
-    [status],
-  );
-
-  useEffect(() => {
-    let active = true;
-    Promise.resolve().then(() => {
-      if (active) load();
-    });
-    return () => {
-      active = false;
-    };
-  }, [load, reloadKey]);
+  const loading = offersLoading;
+  const errorToShow = error || offersError;
+  const stats = useMemo(() => ({
+    total: offers.length,
+    open: offers.filter((offer) => offer.status === "OPEN").length,
+    filled: offers.filter((offer) => offer.status === "FILLED").length,
+    closed: offers.filter((offer) => offer.status === "CLOSED").length,
+  }), [offers]);
 
   const visibleOffers = useMemo(() => {
     const query = search.trim().toLocaleLowerCase("fr");
-    if (!query) return offers;
-    return offers.filter((offer) => offer.title.toLocaleLowerCase("fr").includes(query));
-  }, [offers, search]);
-
-  async function loadMore() {
-    if (!nextCursor || loadingMore) return;
-    setLoadingMore(true);
-    try {
-      const page = await listMyOffers({
-        status: status || undefined,
-        limit: 5,
-        cursor: nextCursor,
-      });
-      setOffers((current) => [...current, ...page.items]);
-      setNextCursor(page.nextCursor);
-    } catch (loadError) {
-      setError(loadError);
-    } finally {
-      setLoadingMore(false);
-    }
-  }
+    return offers.filter((offer) =>
+      (!status || offer.status === status) &&
+      (!query || offer.title.toLocaleLowerCase("fr").includes(query)),
+    );
+  }, [offers, search, status]);
 
   async function confirmTransition() {
     if (!dialog || busy) return;
     setBusy(true);
     try {
-      await updateOffer(dialog.offer.offerId, { status: dialog.transition.status });
+      const updated = await updateOffer(dialog.offer.offerId, { status: dialog.transition.status });
+      replaceOffer(updated);
       setToast(`L’offre a été ${dialog.transition.status === "OPEN" ? "rouverte" : dialog.transition.status === "CLOSED" ? "clôturée" : "marquée comme pourvue"}.`);
       setDialog(null);
-      setReloadKey((value) => value + 1);
     } catch (actionError) {
       setError(actionError);
       setDialog(null);
-      if (actionError.status === 409) await load({ keepError: true });
+      if (actionError.status === 409) {
+        try {
+          await refreshOffers();
+        } catch {
+          // The shared context already exposes this refresh error.
+        }
+      }
     } finally {
       setBusy(false);
     }
   }
 
-  const retry = () => setReloadKey((value) => value + 1);
-  const canShowData = !error || error.status === 409;
+  const retry = async () => {
+    setError(null);
+    try {
+      await refreshOffers();
+    } catch (refreshError) {
+      setError(refreshError);
+    }
+  };
+  const canShowData = !errorToShow || errorToShow.status === 409;
 
   return (
     <section className="company-offers-page">
@@ -183,16 +152,16 @@ export default function CompanyOffers() {
         }
       />
 
-      {error && (
+      {errorToShow && (
         <ErrorBanner
-          title="Impossible de charger ou modifier les offres"
-          message={error.message || "Veuillez réessayer."}
+          title={errorToShow.status === 403 ? "Accès refusé" : errorToShow.status === 404 ? "Offre introuvable" : "Impossible de charger ou modifier les offres"}
+          message={errorToShow.message || "Veuillez réessayer."}
           onRetry={retry}
         />
       )}
 
       <div className="company-offer-stats" aria-label="Statistiques des offres">
-        {loading || (error && error.status !== 409)
+        {loading || (errorToShow && errorToShow.status !== 409)
           ? Array.from({ length: 4 }, (_, index) => (
               <div className="company-offer-stat" key={index}>
                 <Skeleton className="company-offer-stat-number" />
@@ -241,7 +210,6 @@ export default function CompanyOffers() {
                 <th scope="col">Mode et durée</th>
                 <th scope="col">Publication</th>
                 <th scope="col">Statut</th>
-                <th scope="col">Candidatures</th>
                 <th scope="col"><span className="sr-only">Actions</span></th>
               </tr>
             </thead>
@@ -271,12 +239,10 @@ export default function CompanyOffers() {
                   </td>
                   <td><StatusBadge status={offer.status} label={offer.status === "CLOSED" ? "Clôturée" : undefined} /></td>
                   <td>
-                    <Link className="company-applicant-count" to={`/company/candidatures?offer=${encodeURIComponent(offer.offerId)}`}>
-                      {applicationCounts[offer.offerId] || 0}
-                    </Link>
-                  </td>
-                  <td>
                     <div className="company-offer-row-actions">
+                      <Link className="company-small-link" to={`/company/candidatures?offer=${encodeURIComponent(offer.offerId)}`}>
+                        Voir les candidatures
+                      </Link>
                       {offer.status === "FILLED" ? (
                         <Link className="company-small-link" to={`/company/offres/${offer.offerId}`}>
                           Voir
@@ -312,17 +278,6 @@ export default function CompanyOffers() {
           actionLabel="Nouvelle offre"
           actionTo="/company/offres/nouvelle"
         />
-      )}
-
-      {nextCursor && (
-        <button
-          className="company-load-more"
-          type="button"
-          onClick={loadMore}
-          aria-busy={loadingMore}
-        >
-          {loadingMore ? "Chargement…" : "Charger plus"}
-        </button>
       )}
 
       {dialog && (

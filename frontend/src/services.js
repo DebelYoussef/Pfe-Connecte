@@ -5,6 +5,7 @@ import {
   REAL as ADMIN_REAL,
   listAdminNotifications,
   markAdminNotificationRead,
+  markAllAdminNotificationsRead,
 } from "./services.admin";
 import {
   createConventionFromApplication,
@@ -16,12 +17,28 @@ import {
 } from "./mock/conventionStore";
 import { sha256Hex as sha256TextHex } from "./lib/conventionDocument";
 import {
+  REAL as CONVENTION_REAL,
+  listConventions,
+  getConvention,
+  saveFields as saveRealConventionFields,
+  signConvention as signRealConvention,
+  requestModification as requestRealConventionModification,
+  getPdfUrl,
+  getDeadline as getRealDeadline,
+} from "./services.conventions";
+import {
   canonicalStudentId,
   listMockJournalEntries,
   listMockJournalNotifications,
   markMockJournalNotificationRead,
   putMockJournalEntry,
 } from "./mock/journalStore";
+import {
+  REAL as NOTIFICATIONS_REAL,
+  listNotifications as listRealNotifications,
+  markNotificationRead as markRealNotificationRead,
+  markAllRead as markAllRealNotificationsRead,
+} from "./services.notifications";
 
 // REAL/MOCK SWITCH. true = real API (src/api.js), false = the previous mock, per group.
 // Flip one group back to false if something breaks. Edit it here: the mock state below is built
@@ -31,14 +48,13 @@ const REAL = {
   offers: true, // listOffers, getOffer
   applications: true, // applyToOffer, listMyApplications, actOnApplication (withdraw, decline)
   recommendations: true, // listMyRecommendations
-  pdf: false, // NEEDS BACKEND (official PDF with signatures and QR)
+  conventions: CONVENTION_REAL.conventions,
+  deadline: CONVENTION_REAL.deadline,
+  pdf: CONVENTION_REAL.pdf,
+  notifications: NOTIFICATIONS_REAL.notifications,
+  teachers: true,
 };
 export { REAL };
-export const STUDENT_RECOMMENDATIONS_REFRESHED_EVENT =
-  "pfe:student-recommendations-refreshed";
-// "confirm" stays MOCKED: the conventions backend does not exist yet (the applications Lambda
-// answers 400 "confirm is handled by the conventions service"). Set to true once it exists.
-const REAL_CONFIRM = false;
 export const MOCK_SCENARIO = "supervised";
 // NOT IN API YET: workMode on applications (the mock copies it from the offer).
 const baseApplication = {
@@ -274,12 +290,22 @@ export async function getConventionTextHash(text) {
   return sha256TextHex(text);
 }
 export async function getMyConvention() {
+  if (REAL.conventions) {
+    const page = await listConventions({ limit: 1 });
+    if (!page.items.length) return null;
+    return getConvention(page.items[0].conventionId);
+  }
   const conventions = await listMockConventions();
   return wait(conventions[0] ? toConventionView(conventions[0]) : null);
 }
 
 // NOT IN API YET: structured convention forms use the shared browser store.
 export async function saveConventionFields(values) {
+  if (REAL.conventions) {
+    const current = await getMyConvention();
+    if (!current) throw { status: 404, code: "NOT_FOUND", message: "Convention introuvable.", details: {} };
+    return saveRealConventionFields(current.conventionId, values);
+  }
   const current = await getMyConvention();
   if (!current) {
     throw {
@@ -294,6 +320,7 @@ export async function saveConventionFields(values) {
 }
 
 export async function requestStudentConventionModification(conventionId) {
+  if (REAL.conventions) return requestRealConventionModification(conventionId);
   const updated = await requestModification(conventionId);
   return toConventionView(updated);
 }
@@ -340,10 +367,12 @@ export async function saveConventionStudentInfo(
   };
 }
 export async function signConvention(id) {
+  if (REAL.conventions) return signRealConvention(id);
   const updated = await signMockConvention(id);
   return toConventionView(updated);
 }
-export async function getConventionPdfUrl() {
+export async function getConventionPdfUrl(id) {
+  if (REAL.pdf) return getPdfUrl(id);
   const convention = await getMyConvention();
   if (!convention) {
     throw {
@@ -406,15 +435,24 @@ const teacherDirectory = [
     expertise: ["python", "data", "sql"],
   },
 ];
-export async function listTeachers({ etab, cursor } = {}) {
+export async function listTeachers({ etab, expertise, limit = 20, cursor } = {}) {
+  if (REAL.teachers) {
+    const query = new URLSearchParams();
+    if (expertise) query.set("expertise", expertise);
+    if (cursor) query.set("cursor", cursor);
+    query.set("limit", String(limit));
+    const suffix = query.toString();
+    return api(`/v1/teachers${suffix ? `?${suffix}` : ""}`);
+  }
+  // NEEDS BACKEND (supervision): local directory data is only the disabled REAL.teachers fallback.
   const matches = teacherDirectory.filter(
     (teacher) => !etab || teacher.etab === etab,
   );
   const offset = Number.parseInt(cursor || "0", 10) || 0;
-  const limit = 2;
+  const pageLimit = 2;
   return wait({
-    items: matches.slice(offset, offset + limit),
-    nextCursor: offset + limit < matches.length ? String(offset + limit) : null,
+    items: matches.slice(offset, offset + pageLimit),
+    nextCursor: offset + pageLimit < matches.length ? String(offset + pageLimit) : null,
   });
 }
 export async function requestSupervision(teacherId) {
@@ -581,8 +619,11 @@ let mockNotifications = REAL.applications
   ? allMockNotifications.filter((item) => item.type === "REMINDER")
   : allMockNotifications;
 export async function listNotifications({ limit = 20, cursor } = {}) {
-  if (getUser()?.role === "ADM" && ADMIN_REAL.notifications) {
-    return listAdminNotifications({ limit, cursor });
+  if (REAL.notifications) {
+    if (getUser()?.role === "ADM" && ADMIN_REAL.notifications) {
+      return listAdminNotifications({ limit, cursor });
+    }
+    return listRealNotifications({ limit, cursor });
   }
   const user = getUser() || {};
   const studentId = canonicalStudentId(user.userId, user.email);
@@ -599,8 +640,11 @@ export async function listNotifications({ limit = 20, cursor } = {}) {
   });
 }
 export async function markNotificationRead(id) {
-  if (getUser()?.role === "ADM" && ADMIN_REAL.notifications) {
-    return markAdminNotificationRead(id);
+  if (REAL.notifications) {
+    if (getUser()?.role === "ADM" && ADMIN_REAL.notifications) {
+      return markAdminNotificationRead(id);
+    }
+    return markRealNotificationRead(id);
   }
   const shared = markMockJournalNotificationRead(id);
   if (shared) return wait(shared);
@@ -608,6 +652,23 @@ export async function markNotificationRead(id) {
     item.id === id ? { ...item, read: true } : item,
   );
   return wait(mockNotifications.find((item) => item.id === id));
+}
+export async function markAllNotificationsRead() {
+  if (REAL.notifications) {
+    if (getUser()?.role === "ADM" && ADMIN_REAL.notifications) {
+      return markAllAdminNotificationsRead();
+    }
+    return markAllRealNotificationsRead();
+  }
+  const { items } = await listNotifications({ limit: 1000 });
+  let updated = 0;
+  for (const item of items) {
+    if (!item.read) {
+      await markNotificationRead(item.id);
+      updated += 1;
+    }
+  }
+  return { updated };
 }
 const PROFILE_API_FIELDS = [
   "firstName",
@@ -792,6 +853,7 @@ function mockUpload(key, file, onProgress) {
   });
 }
 export async function getDeadline() {
+  if (REAL.deadline) return getRealDeadline();
   return wait({ deadline: "2027-02-15", deadlineEnabled: true });
 }
 
@@ -933,26 +995,6 @@ async function realUpdateMe(partial = {}) {
     ? await api("/v1/me", { method: "PUT", body: apiFields })
     : await api("/v1/me");
   if (Object.keys(extraFields).length) patchExtras(real.userId, extraFields);
-  if (Object.keys(apiFields).length && REAL.recommendations) {
-    [5000, 12000].forEach((delay) => {
-      window.setTimeout(async () => {
-        try {
-          const recommendations = await listMyRecommendations();
-          window.dispatchEvent(
-            new CustomEvent(STUDENT_RECOMMENDATIONS_REFRESHED_EVENT, {
-              detail: { recommendations },
-            }),
-          );
-        } catch (error) {
-          window.dispatchEvent(
-            new CustomEvent(STUDENT_RECOMMENDATIONS_REFRESHED_EVENT, {
-              detail: { error },
-            }),
-          );
-        }
-      }, delay);
-    });
-  }
   return buildMe(real);
 }
 
@@ -1099,14 +1141,11 @@ async function realListMyRecommendations({ limit, cursor } = {}) {
   const res = await api(`/v1/students/me/recommendations${qs({ limit, cursor })}`);
   const items = await Promise.all(
     (res.items ?? []).map(async (rec) => {
-      const offer = rec.offer ? adaptOffer(rec.offer) : await realGetOffer(rec.offerId);
-      return { ...rec, offer };
+      const offer = rec.offer ? adaptOffer(rec.offer) : await fetchOfferCached(rec.offerId);
+      return offer ? { ...rec, offer } : null;
     }),
   );
-  return {
-    items: items.sort((left, right) => left.rank - right.rank),
-    nextCursor: res.nextCursor ?? null,
-  };
+  return { items: items.filter(Boolean), nextCursor: res.nextCursor ?? null };
 }
 
 // ============================================================================
@@ -1152,19 +1191,5 @@ async function applyMockApplicationAction(id, action) {
 
 export async function actOnApplication(id, action) {
   if (!REAL.applications) return applyMockApplicationAction(id, action);
-  if (action === "confirm" && !REAL_CONFIRM) {
-    // MOCK (conventions backend missing). The mock list is empty while real applications are on,
-    // so answer with a CONFIRMED copy instead of undefined. Nothing changes server-side: the next
-    // listMyApplications still returns the real status.
-    const mocked = await applyMockApplicationAction(id, action);
-    return (
-      mocked ?? {
-        studentId: getUser()?.userId,
-        offerId: id,
-        status: "CONFIRMED",
-        updatedAt: new Date().toISOString(),
-      }
-    );
-  }
   return realActOnApplication(id, action);
 }

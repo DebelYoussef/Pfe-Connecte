@@ -10,6 +10,18 @@ import {
 } from "lucide-react";
 import AppShell from "./AppShell";
 import useInternshipStatus from "../../hooks/useInternshipStatus";
+import {
+  listNotifications,
+  markNotificationRead,
+  markAllNotificationsRead,
+} from "../../services";
+import { notificationRouteMaps } from "../../lib/notificationRouting";
+
+const notificationService = {
+  listNotifications,
+  markNotificationRead,
+  markAllRead: markAllNotificationsRead,
+};
 
 const navigation = [
   { to: "/student", label: "Accueil", icon: LayoutDashboard, end: true },
@@ -48,15 +60,6 @@ const navigation = [
   { to: "/student/profil", label: "Profil", icon: UserRound },
 ];
 
-const notificationRouteMap = {
-  APPLICATION: "/student/candidatures",
-  CONVENTION: "/student/convention",
-  SUPERVISION: "/student/encadrant",
-  JOURNAL: "/student/journal?week={refId}",
-  REPORT: "/student/rapport",
-  PROFILE: "/student/profil",
-};
-
 export default function StudentLayout() {
   const { status } = useInternshipStatus();
   const navItems = navigation.map(({ lockWhen, ...item }) => {
@@ -78,7 +81,8 @@ export default function StudentLayout() {
       roleLabel="Étudiant"
       navItems={navItems}
       profilePath="/student/profil"
-      notificationRouteMap={notificationRouteMap}
+      notificationRouteMap={notificationRouteMaps.ETU}
+      notificationService={notificationService}
     />
   );
 }

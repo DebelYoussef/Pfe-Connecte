@@ -1,16 +1,4 @@
-import {
-  BriefcaseBusiness,
-  Bell,
-  BookOpen,
-  Building2,
-  Check,
-  CheckCheck,
-  FileClock,
-  FileText,
-  Layers,
-  ShieldAlert,
-  UsersRound,
-} from "lucide-react";
+import { Check, CheckCheck } from "lucide-react";
 import { useState } from "react";
 import { useNavigate, useOutletContext } from "react-router-dom";
 import { useNotifications } from "../../context/NotificationsContext";
@@ -20,31 +8,11 @@ import PageHeader from "../../components/ui/PageHeader";
 import Skeleton from "../../components/ui/Skeleton";
 import Toast from "../../components/ui/Toast";
 import Tooltip from "../../components/ui/Tooltip";
-
-const icons = {
-  APPLICATION: BriefcaseBusiness,
-  APPLICATION_STATUS: BriefcaseBusiness,
-  CONVENTION: FileText,
-  SUPERVISION: UsersRound,
-  JOURNAL: BookOpen,
-  REPORT: FileText,
-  OFFER: BriefcaseBusiness,
-  REMINDER: Bell,
-  INSTITUTION_WITHOUT_RESPONSABLE: Building2,
-  DEPARTMENT_WITHOUT_SPECIALTY: Layers,
-  CONVENTION_WAITING_NO_RESPONSABLE: FileClock,
-  ADMIN_ACCOUNT_CREATED: ShieldAlert,
-  ADMIN_ROLE_GRANTED: ShieldAlert,
-};
-
-function destinationFor(notificationRouteMap, item, homePath) {
-  const destination = notificationRouteMap?.[item.refType];
-  if (!destination) return homePath;
-  const refId = item.type === "DEPARTMENT_WITHOUT_SPECIALTY"
-    ? item.refId?.split("#")[0]
-    : item.refId;
-  return destination.replace("{refId}", encodeURIComponent(refId || ""));
-}
+import {
+  getNotificationDestination,
+  getNotificationErrorMessage,
+  getNotificationIcon,
+} from "../../lib/notificationRouting";
 
 function createdLabel(createdAt) {
   const date = new Date(createdAt);
@@ -82,19 +50,22 @@ export default function Notifications() {
       await markAll();
       setToast("Toutes les notifications sont lues.");
     } catch (error) {
-      setToast(error?.message || "Les notifications n’ont pas pu être mises à jour.");
+      setToast(getNotificationErrorMessage(error));
     } finally {
       setBusy(false);
     }
   }
 
-  function openNotification(item) {
+  async function openNotification(item) {
     if (!item.read) {
-      void markRead(item.id).catch((markError) =>
-        setToast(markError?.message || "Cette notification n’a pas pu être marquée comme lue."),
-      );
+      try {
+        await markRead(item.id);
+      } catch (markError) {
+        setToast(getNotificationErrorMessage(markError));
+        return;
+      }
     }
-    navigate(destinationFor(notificationRouteMap, item, homePath));
+    navigate(getNotificationDestination(notificationRouteMap, item, homePath));
   }
 
   return (
@@ -148,7 +119,7 @@ export default function Notifications() {
           Non lues ({unreadCount})
         </button>
       </div>
-      {loading && !error ? (
+      {loading && !items.length && !error ? (
         <div className="notifications-page-list" aria-busy="true">
           {Array.from({ length: 5 }, (_, index) => (
             <Skeleton key={index} className="notification-row-skeleton" />
@@ -157,7 +128,7 @@ export default function Notifications() {
       ) : !error && visible.length ? (
         <div className="notifications-page-list">
           {visible.map((item) => {
-            const Icon = icons[item.type] || Bell;
+            const Icon = getNotificationIcon(notificationRouteMap, item);
             return (
               <article
                 className={
@@ -168,11 +139,11 @@ export default function Notifications() {
                 key={item.id}
                 role="button"
                 tabIndex={0}
-                onClick={() => openNotification(item)}
+                onClick={() => void openNotification(item)}
                 onKeyDown={(event) => {
                   if (event.key === "Enter" || event.key === " ") {
                     event.preventDefault();
-                    openNotification(item);
+                    void openNotification(item);
                   }
                 }}
               >
@@ -193,10 +164,8 @@ export default function Notifications() {
                     type="button"
                     onClick={(event) => {
                       event.stopPropagation();
-                      void markRead(item.id).catch(() =>
-                        setToast(
-                          "Cette notification n’a pas pu être marquée comme lue.",
-                        ),
+                      void markRead(item.id).catch((markError) =>
+                        setToast(getNotificationErrorMessage(markError)),
                       );
                     }}
                   >
@@ -220,14 +189,18 @@ export default function Notifications() {
       ) : null}
       {nextCursor && !error && (
         <div className="mt-4 text-center">
-          <button
-            type="button"
-            className="outlined-action interactive"
-            disabled={loadingMore}
-            onClick={() => void loadMore()}
-          >
-            {loadingMore ? "Chargement…" : "Charger plus"}
-          </button>
+          <Tooltip content={loadingMore ? "Chargement des notifications en cours." : "Charger les notifications suivantes."}>
+            <span className="convention-disabled-action" tabIndex={loadingMore ? 0 : undefined}>
+              <button
+                type="button"
+                className="outlined-action interactive"
+                disabled={loadingMore}
+                onClick={() => void loadMore()}
+              >
+                {loadingMore ? "Chargement…" : "Charger plus"}
+              </button>
+            </span>
+          </Tooltip>
         </div>
       )}
       {toast && <Toast message={toast} onClose={() => setToast("")} />}

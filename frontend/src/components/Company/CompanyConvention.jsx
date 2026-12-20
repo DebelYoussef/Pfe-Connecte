@@ -18,10 +18,10 @@ import StatusBadge from "../ui/StatusBadge";
 import Toast from "../ui/Toast";
 import Tooltip from "../ui/Tooltip";
 import {
-  computeCompletion,
   computePartyProgress,
   validateField,
 } from "../../lib/conventionDocument";
+import { mapConventionError } from "../../lib/conventionErrors";
 import { nextStep } from "../../lib/conventionNextStep";
 import {
   REAL,
@@ -174,7 +174,9 @@ export default function CompanyConvention() {
         if (!active) return;
         const values = { ...(result.values || {}) };
         const dateKey = getSupervisorDateKey(result.templateSnapshot);
-        if (dateKey && !values[dateKey]) values[dateKey] = localDateValue();
+        if (!REAL.conventions && dateKey && !values[dateKey]) {
+          values[dateKey] = localDateValue();
+        }
         setConvention(result);
         setDraftValues(values);
         setFieldErrors({});
@@ -226,13 +228,15 @@ export default function CompanyConvention() {
   }, [dirty]);
   const dateKeys = useMemo(() => getCompanyDateKeys(snapshot), [snapshot]);
   const periodError = periodEndMessage(draftValues, dateKeys);
-  const completion = useMemo(
-    () => computeCompletion(snapshot, draftValues),
-    [snapshot, draftValues],
-  );
   const partyProgress = useMemo(
-    () => computePartyProgress(snapshot, draftValues),
-    [snapshot, draftValues],
+    () =>
+      REAL.conventions && convention?.completion
+        ? {
+            student: convention.completion.student,
+            company: convention.completion.company,
+          }
+        : computePartyProgress(snapshot, draftValues),
+    [convention?.completion, draftValues, snapshot],
   );
   const studentMissing = useMemo(
     () =>
@@ -295,7 +299,7 @@ export default function CompanyConvention() {
   );
   const canSign = Boolean(
     isCompanyTurn &&
-      completion.complete &&
+      convention?.completion?.complete === true &&
       !dirty &&
       !saving &&
       !busy &&
@@ -305,13 +309,14 @@ export default function CompanyConvention() {
       if (canSign) return "";
       if (dirty) return "Enregistrez vos modifications.";
       if (saving || busy) return "Une action est en cours.";
-      if (companyMissing.length) {
-        return `Il manque ${companyMissing.length} champs obligatoires.`;
-      }
-      if (periodError) return periodError;
       if (convention?.state === "SUBMITTED") {
         return "L’étudiant doit d’abord signer.";
       }
+      if (!convention?.completion?.complete) {
+        const missing = [...studentMissing, ...companyMissing];
+        return missing.length ? `Il manque : ${missing.join(", ")}` : "La convention est incomplète.";
+      }
+      if (periodError) return periodError;
       if (convention?.state === "SIGNED_COMPANY") {
         return "En attente de l’approbation du responsable.";
       }
@@ -322,12 +327,13 @@ export default function CompanyConvention() {
   }, [
       busy,
       canSign,
-      companyMissing.length,
+      companyMissing,
+      studentMissing,
       convention?.state,
+      convention?.completion?.complete,
       dirty,
       periodError,
       saving,
-      studentMissing.length,
   ]);
   const companyNextStep = useMemo(
       () =>
@@ -355,11 +361,9 @@ export default function CompanyConvention() {
     if (convention?.state === "SUBMITTED") {
       return "L’étudiant doit d’abord signer.";
     }
-    if (studentMissing.length) {
-      return `Il manque à l’étudiant : ${studentMissing.slice(0, 3).join(", ")}${studentMissing.length > 3 ? "…" : ""}`;
-    }
-    if (companyMissing.length) {
-      return `Complétez la partie entreprise : ${companyMissing.slice(0, 3).join(", ")}${companyMissing.length > 3 ? "…" : ""}`;
+    if (convention?.completion?.complete !== true) {
+      const missing = [...studentMissing, ...companyMissing];
+      return missing.length ? `Il manque : ${missing.join(", ")}` : "La convention est incomplète.";
     }
     if (periodError) return periodError;
     if (convention?.state === "APPROVED") return "La convention est déjà approuvée.";
@@ -378,6 +382,7 @@ export default function CompanyConvention() {
     periodError,
     saving,
     studentMissing,
+    convention?.completion?.complete,
   ]);
   const studentProgress = partyProgress.student;
   const companyProgress = partyProgress.company;
@@ -422,6 +427,12 @@ export default function CompanyConvention() {
     convention?.state === "APPROVED",
   ];
   const canReject = REJECTABLE_STATES.includes(convention?.state);
+  const reasonFieldError =
+    error?.details?.fields?.reason ||
+    (Array.isArray(error?.details?.fields) &&
+    error.details.fields.includes("reason")
+      ? error.message
+      : "");
   const canRequestModification = hasSignature && convention.state !== "DRAFT";
   const modificationEvent = [...events]
     .reverse()
@@ -439,6 +450,13 @@ export default function CompanyConvention() {
     } catch {
       setToast("Impossible de copier dans le presse-papiers.");
     }
+  }
+
+  async function reloadConvention() {
+    const refreshed = await getConvention(conventionId);
+    setConvention(refreshed);
+    setDraftValues(refreshed.values || {});
+    return refreshed;
   }
 
   function updateField(field, value) {
@@ -494,18 +512,15 @@ export default function CompanyConvention() {
       const values = Object.fromEntries(
         dirtyFields.map((field) => [field.key, draftValues[field.key] ?? ""]),
       );
-      const updated = await saveCompanyConventionFields(
-        conventionId,
-        values,
-      );
-      setConvention(updated);
-      setDraftValues(updated.values || {});
+      await saveCompanyConventionFields(conventionId, values);
+      await reloadConvention();
       setFieldErrors({});
       setTouched({});
       setSubmitted(false);
       setToast("Vos informations ont été enregistrées.");
     } catch (saveError) {
-      const messages = saveError?.details?.messages || {};
+      const mapped = mapConventionError(saveError);
+      const messages = saveError?.details?.fields || saveError?.details?.messages || mapped.fields || {};
       if (Object.keys(messages).length) {
         setFieldErrors((current) => ({ ...current, ...messages }));
         setTouched((current) => ({
@@ -513,8 +528,20 @@ export default function CompanyConvention() {
           ...Object.fromEntries(Object.keys(messages).map((key) => [key, true])),
         }));
       }
-      setError(saveError);
+      setError({
+        ...saveError,
+        title: mapped.title || errorTitle(saveError),
+        message: mapped.message,
+      });
       setErrorAction("save");
+      if (mapped.kind === "refetch") {
+        try {
+          await reloadConvention();
+        } catch (refreshError) {
+          setError({ ...refreshError, title: errorTitle(refreshError) });
+          setErrorAction("load");
+        }
+      }
     } finally {
       setSaving(false);
     }
@@ -524,19 +551,23 @@ export default function CompanyConvention() {
     setBusy(true);
     setError(null);
     try {
-      const updated = await signConvention(conventionId);
-      setConvention(updated);
-      setDraftValues(updated.values || {});
+      await signConvention(conventionId);
+      await reloadConvention();
       setDialog(null);
       setToast("Convention signée électroniquement.");
     } catch (signError) {
-      setError(signError);
+      const mapped = mapConventionError(signError);
+      setError({
+        ...signError,
+        title: mapped.title || errorTitle(signError),
+        message: mapped.message,
+      });
       setErrorAction("sign");
-      if (signError?.status === 409) {
+      if (mapped.kind === "refetch") {
         try {
-          setConvention(await getConvention(conventionId));
+          await reloadConvention();
         } catch (refreshError) {
-          setError(refreshError);
+          setError({ ...refreshError, title: errorTitle(refreshError) });
           setErrorAction("load");
         }
       }
@@ -549,17 +580,27 @@ export default function CompanyConvention() {
     setBusy(true);
     setError(null);
     try {
-      const updated = await rejectConvention(conventionId, {
-        reason: rejectionReason,
-      });
-      setConvention(updated);
-      setDraftValues(updated.values || {});
+      await rejectConvention(conventionId, rejectionReason);
+      await reloadConvention();
       setDialog(null);
       setRejectionReason("");
       setToast("Convention refusée. Les signatures ont été annulées.");
     } catch (rejectError) {
-      setError(rejectError);
+      const mapped = mapConventionError(rejectError);
+      setError({
+        ...rejectError,
+        title: mapped.title || errorTitle(rejectError),
+        message: mapped.message,
+      });
       setErrorAction("reject");
+      if (mapped.kind === "refetch") {
+        try {
+          await reloadConvention();
+        } catch (refreshError) {
+          setError({ ...refreshError, title: errorTitle(refreshError) });
+          setErrorAction("load");
+        }
+      }
     } finally {
       setBusy(false);
     }
@@ -569,16 +610,28 @@ export default function CompanyConvention() {
     setBusy(true);
     setError(null);
     try {
-      const updated = await requestCompanyConventionModification(conventionId);
-      setConvention(updated);
-      setDraftValues(updated.values || {});
+      await requestCompanyConventionModification(conventionId);
+      await reloadConvention();
       setFieldErrors({});
       setTouched({});
       setDialog(null);
       setToast("Les signatures ont été annulées. La convention repasse en brouillon.");
     } catch (modificationError) {
-      setError(modificationError);
+      const mapped = mapConventionError(modificationError);
+      setError({
+        ...modificationError,
+        title: mapped.title || errorTitle(modificationError),
+        message: mapped.message,
+      });
       setErrorAction("modify");
+      if (mapped.kind === "refetch") {
+        try {
+          await reloadConvention();
+        } catch (refreshError) {
+          setError({ ...refreshError, title: errorTitle(refreshError) });
+          setErrorAction("load");
+        }
+      }
     } finally {
       setBusy(false);
     }
@@ -590,8 +643,16 @@ export default function CompanyConvention() {
       try {
         const result = await getConventionPdfUrl(conventionId);
         window.open(result.url, "_blank", "noopener,noreferrer");
+        if (result.kind === "PREVIEW") {
+          setToast("Aperçu non signé");
+        }
       } catch (downloadError) {
-        setError(downloadError);
+        const mapped = mapConventionError(downloadError);
+        setError({
+          ...downloadError,
+          title: mapped.title || errorTitle(downloadError),
+          message: mapped.message,
+        });
         setErrorAction("download");
       }
       return;
@@ -651,7 +712,7 @@ export default function CompanyConvention() {
         <PageHeader eyebrow="Espace entreprise" title="Convention" />
         {error && (
           <ErrorBanner
-            title={errorTitle(error)}
+            title={error.title || errorTitle(error)}
             message={error.message || "Cette convention n’est pas disponible."}
             onRetry={retryFailedAction}
           />
@@ -684,7 +745,7 @@ export default function CompanyConvention() {
       />
       {error && (
         <ErrorBanner
-          title={errorTitle(error)}
+          title={error.title || errorTitle(error)}
           message={error.message || "Une erreur est survenue. Réessayez."}
           onRetry={retryFailedAction}
           onClose={() => setError(null)}
@@ -726,6 +787,7 @@ export default function CompanyConvention() {
       <ConventionTracker
         doneSteps={trackerDone}
         waitingFor={waitFor}
+        state={convention.state}
       />
       <NextStepCard next={companyNextStep} onAction={handleNextStep} />
       <CompletionMeters
@@ -900,12 +962,12 @@ export default function CompanyConvention() {
               rows={4}
               maxLength={1000}
               value={rejectionReason}
-              aria-invalid={Boolean(error?.details?.fields?.includes("reason"))}
+              aria-invalid={Boolean(reasonFieldError)}
               onChange={(event) => setRejectionReason(event.target.value)}
             />
-            {error?.details?.fields?.includes("reason") && (
+            {reasonFieldError && (
               <small className="field-error" role="alert">
-                {error.message}
+                {reasonFieldError}
               </small>
             )}
             <small>{rejectionReason.length} / 1000</small>

@@ -7,7 +7,7 @@ from botocore.exceptions import ClientError
 
 from common import matching
 from common.db import new_id, now_iso, table
-from common.enums import OFFER_STATUS
+from common.enums import OFFER_STATUS, WORK_MODE
 from common.errors import BadRequest, Conflict, Forbidden, NotFound
 from common.response import Router
 from common.validate import as_enum, as_int, as_str, as_str_list, normalize
@@ -16,12 +16,14 @@ router = Router()
 
 DEFAULT_LIMIT = 20
 MAX_LIMIT = 50
-CREATE_FIELDS = {"title", "description", "skills", "keywords", "gouvernorat", "durationWeeks"}
+CREATE_FIELDS = {"title", "description", "skills", "keywords", "gouvernorat", "durationWeeks",
+                 "workMode"}
 UPDATE_FIELDS = CREATE_FIELDS | {"status"}
 OFFER_FIELDS = (
-    "offerId", "companyId", "title", "description", "keywords", "skills",
-    "gouvernorat", "durationWeeks", "status", "similar", "createdAt",
+    "offerId", "companyId", "companyName", "title", "description", "keywords", "skills",
+    "gouvernorat", "durationWeeks", "workMode", "status", "similar", "createdAt",
 )
+DEFAULT_WORK_MODE = "ONSITE"
 STATUS_TRANSITIONS = {("OPEN", "CLOSED"), ("OPEN", "FILLED"), ("CLOSED", "OPEN")}
 # LastEvaluatedKey attributes of each GSI (table key + index keys).
 OPEN_KEYS = {"offerId", "status", "gouvernoratCreatedAt"}
@@ -46,6 +48,7 @@ def public_offer(item):
     out = {k: _plain(item[k]) for k in OFFER_FIELDS if k in item}
     for field in ("keywords", "skills", "similar"):
         out.setdefault(field, [])  # DynamoDB cannot store an empty set
+    out.setdefault("workMode", DEFAULT_WORK_MODE)  # legacy items without the attribute
     return out
 
 
@@ -78,6 +81,8 @@ def _validated(body, partial):
         out["gouvernorat"] = value
     if want("durationWeeks"):
         out["durationWeeks"] = as_int(body, "durationWeeks", minimum=1)
+    if "workMode" in body:  # optional on create (default ONSITE), changeable by PATCH
+        out["workMode"] = as_enum(body["workMode"], "workMode", WORK_MODE)
     for field in ("skills", "keywords"):
         if want(field):
             out[field] = _normalized_list(body, field)
@@ -91,6 +96,24 @@ def _get_offer(offer_id):
     if not item:
         raise NotFound("Offer not found")
     return item
+
+
+def _company_name(user_id):
+    """Snapshot of the company name: companyName, else "firstName lastName", else the e-mail."""
+    user = table("users").get_item(Key={"userId": user_id}, ConsistentRead=True).get("Item")
+    if not user:
+        raise NotFound("User not found")
+    name = (user.get("companyName") or "").strip()
+    if not name:
+        name = f"{user.get('firstName', '')} {user.get('lastName', '')}".strip()
+    return name or user.get("email", "")
+
+
+def _work_mode_query(query):
+    raw = query.get("workMode")
+    if raw in (None, ""):
+        return None
+    return as_enum(raw, "workMode", WORK_MODE)
 
 
 def _limit(query):
@@ -145,9 +168,13 @@ def create_offer(req):
         "offerId": new_id(),
         "companyId": req.user_id,
         "status": "OPEN",
-        "similar": matching.similar_subjects(values, req.log),  # warning only, never raises
+        "workMode": DEFAULT_WORK_MODE,
+        "similar": matching.similar_subjects(values, req.log),
         "createdAt": created,
     }
+    company_name = _company_name(req.user_id)  # snapshot, never updated afterwards
+    if company_name:
+        item["companyName"] = company_name
     for field, value in values.items():
         if isinstance(value, list):
             if value:
@@ -170,15 +197,17 @@ def create_offer(req):
 def list_offers(req):
     limit = _limit(req.query)
     mine = _mine(req.query)
+    work_mode = _work_mode_query(req.query)
     gouvernorat = (req.query.get("gouvernorat") or "").strip()
     cursor = req.query.get("cursor")
 
+    filters = []  # FilterExpression parts, AND-ed (workMode is not a key of any index)
     if req.role == "ENT" and mine:
         names = {"#c": "companyId"}
         values = {":c": req.user_id}
         kwargs = {"IndexName": "byCompany", "KeyConditionExpression": "#c = :c"}
         if gouvernorat:
-            kwargs["FilterExpression"] = "#g = :g"
+            filters.append("#g = :g")
             names["#g"] = "gouvernorat"
             values[":g"] = gouvernorat
         keys, exact, prefix = COMPANY_KEYS, {"companyId": req.user_id}, None
@@ -195,19 +224,36 @@ def list_offers(req):
         kwargs = {"IndexName": "openByRegion", "KeyConditionExpression": condition}
         keys, exact = OPEN_KEYS, {"status": "OPEN"}
 
+    if work_mode:
+        names["#w"] = "workMode"
+        values[":w"] = work_mode
+        # legacy items without the attribute read as ONSITE
+        filters.append("(attribute_not_exists(#w) OR #w = :w)" if work_mode == DEFAULT_WORK_MODE
+                       else "#w = :w")
+    if filters:
+        kwargs["FilterExpression"] = " AND ".join(filters)
     kwargs["ExpressionAttributeNames"] = names
     kwargs["ExpressionAttributeValues"] = values
     if cursor:
         kwargs["ExclusiveStartKey"] = _decode_cursor(cursor, keys, exact, prefix)
 
-    try:
-        res = table("offers").query(Limit=limit, ScanIndexForward=False, **kwargs)
-    except ClientError as err:
-        if cursor and err.response["Error"]["Code"] == "ValidationException":
-            raise BadRequest("Invalid cursor", details={"field": "cursor"})
-        raise
-    last = res.get("LastEvaluatedKey")
-    return {"items": [public_offer(i) for i in res.get("Items", [])],
+    # A filter is applied after the page is read: keep querying until `limit` items or the end of
+    # the index. Limit counts the items EVALUATED, so asking for the missing number each time makes
+    # LastEvaluatedKey the exact position after the last item returned (no item is skipped).
+    items, last = [], None
+    while True:
+        try:
+            res = table("offers").query(Limit=limit - len(items), ScanIndexForward=False, **kwargs)
+        except ClientError as err:
+            if cursor and err.response["Error"]["Code"] == "ValidationException":
+                raise BadRequest("Invalid cursor", details={"field": "cursor"})
+            raise
+        items.extend(res.get("Items", []))
+        last = res.get("LastEvaluatedKey")
+        if not last or len(items) >= limit:
+            break
+        kwargs["ExclusiveStartKey"] = last
+    return {"items": [public_offer(i) for i in items],
             "nextCursor": _encode_cursor(last) if last else None}
 
 

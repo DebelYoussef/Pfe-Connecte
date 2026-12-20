@@ -11,6 +11,7 @@ import boto3
 import pytest
 from botocore.exceptions import ClientError
 from moto import mock_aws
+from support import claims_event, ensure_profile, token_for
 
 ROOT = Path(__file__).resolve().parents[2]
 for _p in (ROOT / "lambdas", ROOT / "infra", ROOT):
@@ -18,7 +19,7 @@ for _p in (ROOT / "lambdas", ROOT / "infra", ROOT):
         sys.path.insert(0, str(_p))
 
 import config as C  # noqa: E402  (infra/config.py: the real keys and indexes)
-from common import auth, db, matching  # noqa: E402
+from common import db, matching  # noqa: E402
 
 THIS_YEAR = datetime.date.today().year
 
@@ -110,7 +111,6 @@ def world(monkeypatch):
     monkeypatch.setenv("AWS_DEFAULT_REGION", "us-east-1")
     monkeypatch.setenv("AWS_ACCESS_KEY_ID", "testing")
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "testing")
-    monkeypatch.setenv("JWT_SECRET", "test-secret")
     for logical in C.TABLES:
         monkeypatch.setenv(f"TABLE_{logical.upper()}", C.table_name(logical))
     db._resource = db._client = None
@@ -376,17 +376,16 @@ def test_similar_subjects_never_raises_when_the_archive_is_unreadable(world, mon
 
 
 # ------------------------------------------------- wiring in the offers Lambda
-# These tests drive the handler with the JWT helpers of the repository as it is in this zip
-# (common.auth.sign_token). If the helpers change, only the two functions below need a port.
 def _token(role, sub):
-    return auth.sign_token({"sub": sub, "role": role})
+    return token_for(sub, role)
 
 
 def _call(module, route, token, body=None, path=None):
-    event = {"routeKey": route, "headers": {"authorization": f"Bearer {token}"},
-             "pathParameters": path, "queryStringParameters": None,
+    ensure_profile(token)
+    event = {"routeKey": route, "headers": {},
+             "pathParameters": path or {}, "queryStringParameters": None,
              "body": json.dumps(body) if body is not None else None,
-             "requestContext": {"requestId": "test-request"}}
+             "requestContext": {"requestId": "test-request", **claims_event(token)}}
     res = module.handler(event, None)
     return res["statusCode"], json.loads(res["body"])
 
@@ -398,6 +397,9 @@ OFFER_BODY = {"title": "Chatbot de support client",
 
 def test_create_offer_returns_and_stores_the_similar_warning(world):
     offers = load("offers_handler", "offers")
+    world.raw.Table(C.table_name("Users")).put_item(
+        Item={"userId": "ent-1", "role": "ENT", "email": "ent-1@pfe.test",
+              "companyName": "Acme"})
     put_subject(world, THIS_YEAR - 1, "arch-1", "Chatbot pour le support client",
                 "Assistant conversationnel pour répondre aux clients")
     status, body = _call(offers, "POST /v1/offers", _token("ENT", "ent-1"), OFFER_BODY)
@@ -410,6 +412,9 @@ def test_create_offer_returns_and_stores_the_similar_warning(world):
 
 def test_create_offer_is_never_blocked_by_the_similarity_check(world, monkeypatch):
     offers = load("offers_handler", "offers")
+    world.raw.Table(C.table_name("Users")).put_item(
+        Item={"userId": "ent-1", "role": "ENT", "email": "ent-1@pfe.test",
+              "companyName": "Acme"})
     put_subject(world, THIS_YEAR - 1, "arch-1", "Chatbot pour le support client", "")
     monkeypatch.delenv("TABLE_SUBJECTSARCHIVE")  # the archive cannot be read
     status, body = _call(offers, "POST /v1/offers", _token("ENT", "ent-1"), OFFER_BODY)
@@ -418,6 +423,9 @@ def test_create_offer_is_never_blocked_by_the_similarity_check(world, monkeypatc
 
 def test_create_offer_without_similar_subject_has_an_empty_list(world):
     offers = load("offers_handler", "offers")
+    world.raw.Table(C.table_name("Users")).put_item(
+        Item={"userId": "ent-1", "role": "ENT", "email": "ent-1@pfe.test",
+              "companyName": "Acme"})
     put_subject(world, THIS_YEAR - 1, "far", "Supervision réseau", "Zabbix")
     status, body = _call(offers, "POST /v1/offers", _token("ENT", "ent-1"), OFFER_BODY)
     assert status == 201 and body["similar"] == []
@@ -425,6 +433,9 @@ def test_create_offer_without_similar_subject_has_an_empty_list(world):
 
 def test_create_offer_validation_error_still_wins_over_similarity(world):
     offers = load("offers_handler", "offers")
+    world.raw.Table(C.table_name("Users")).put_item(
+        Item={"userId": "ent-1", "role": "ENT", "email": "ent-1@pfe.test",
+              "companyName": "Acme"})
     status, body = _call(offers, "POST /v1/offers", _token("ENT", "ent-1"), {"title": ""})
     assert status == 400 and body["error"]["code"] == "BAD_REQUEST"
 
@@ -432,12 +443,17 @@ def test_create_offer_validation_error_still_wins_over_similarity(world):
 def test_recommendations_endpoint_returns_the_stored_top_five(world):
     offers = load("offers_handler", "offers")
     put_user(world, "stu-1", ["python"])
+    world.raw.Table(C.table_name("Users")).update_item(
+        Key={"userId": "stu-1"}, UpdateExpression="SET etab = :etab",
+        ExpressionAttributeValues={":etab": "ETAB1"})
     put_offer(world, "a", ["python"])
     matching.recompute_recommendations("stu-1")
     status, body = _call(offers, "GET /v1/students/me/recommendations", _token("ETU", "stu-1"))
     assert status == 200
     assert [i["offerId"] for i in body["items"]] == ["a"] and body["nextCursor"] is None
     # another student sees only his own, an empty list when nothing was computed
+    world.raw.Table(C.table_name("Users")).put_item(
+        Item={"userId": "stu-2", "role": "ETU", "etab": "ETAB1", "email": "stu-2@x.t"})
     status, body = _call(offers, "GET /v1/students/me/recommendations", _token("ETU", "stu-2"))
     assert (status, body) == (200, {"items": [], "nextCursor": None})
 
@@ -445,7 +461,14 @@ def test_recommendations_endpoint_returns_the_stored_top_five(world):
 def test_recommendations_endpoint_is_for_students_only(world):
     offers = load("offers_handler", "offers")
     for role in ("ENT", "ENS", "RESP", "ADM"):
-        status, body = _call(offers, "GET /v1/students/me/recommendations", _token(role, "x-1"))
+        user_id = f"{role.lower()}-1"
+        user = {"userId": user_id, "role": role, "email": f"{user_id}@pfe.test"}
+        if role in ("ENS", "RESP"):
+            user["etab"] = "ETAB1"
+        if role == "ENT":
+            user["companyName"] = "Acme"
+        world.raw.Table(C.table_name("Users")).put_item(Item=user)
+        status, body = _call(offers, "GET /v1/students/me/recommendations", _token(role, user_id))
         assert status == 403 and body["error"]["code"] == "FORBIDDEN"
 
 

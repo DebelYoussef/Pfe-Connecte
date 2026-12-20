@@ -8,3 +8,5 @@ node_modules/
 infra/secrets.json
 infra/outputs.json
 .pytest_cache/
+build/
+infra/google.json
