@@ -23,6 +23,7 @@ import {
   deleteMyCv,
   getCvDownloadUrl,
   getMe,
+  refreshStudentRecommendations,
   updateMe,
   uploadToPresignedPost,
   STUDENT_RECOMMENDATIONS_REFRESHED_EVENT,
@@ -221,8 +222,9 @@ export default function Profile() {
 
   useEffect(() => {
     function onRecommendationsRefreshed(event) {
+      const error = event.detail?.error;
       setRecommendationRefreshError(
-        event.detail.error ? getErrorBanner(event.detail.error) : null,
+        error ? getErrorBanner(error) : null,
       );
     }
     window.addEventListener(
@@ -253,6 +255,9 @@ export default function Profile() {
       setBase((value) => ({ ...value, [section]: fresh[section] }));
       setForms((value) => ({ ...value, [section]: fresh[section] }));
       setToast("Profil mis à jour");
+      if (section === "path" || section === "skills") {
+        void refreshStudentRecommendations();
+      }
     } catch (error) {
       setErrors((value) => ({ ...value, [section]: getErrorBanner(error) }));
     } finally {

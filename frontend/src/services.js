@@ -56,6 +56,16 @@ const REAL = {
 };
 export { REAL };
 export const MOCK_SCENARIO = "supervised";
+export const STUDENT_RECOMMENDATIONS_REFRESHED_EVENT =
+  "pfe:student-recommendations-refreshed";
+
+function dispatchStudentRecommendationsRefreshed(detail) {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(
+      new CustomEvent(STUDENT_RECOMMENDATIONS_REFRESHED_EVENT, { detail }),
+    );
+  }
+}
 // NOT IN API YET: workMode on applications (the mock copies it from the offer).
 const baseApplication = {
   studentId: "stu-1",
@@ -1171,6 +1181,19 @@ export async function listMyRecommendations(params) {
   return REAL.recommendations
     ? realListMyRecommendations(params)
     : mockListMyRecommendations();
+}
+
+export async function refreshStudentRecommendations() {
+  if (!REAL.me || !REAL.recommendations || getUser()?.role !== "ETU") return false;
+
+  try {
+    const recommendations = await listMyRecommendations();
+    dispatchStudentRecommendationsRefreshed({ recommendations, error: null });
+    return true;
+  } catch (error) {
+    dispatchStudentRecommendationsRefreshed({ recommendations: null, error });
+    return false;
+  }
 }
 
 export async function listMyApplications(params) {

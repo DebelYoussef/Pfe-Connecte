@@ -12,6 +12,9 @@ RUNTIME = "python3.12"
 LAMBDA_ROLE = "LabRole"
 LAMBDA_TIMEOUT = 15
 LAMBDA_MEMORY = 256
+DOMAIN_NOTIFICATION_QUEUE_NAME = f"{PREFIX}-domain-notifications"
+DOMAIN_NOTIFICATION_DLQ_NAME = f"{DOMAIN_NOTIFICATION_QUEUE_NAME}-dlq"
+DOMAIN_NOTIFICATION_ALARM_PREFIX = f"{PREFIX}-domain-notifications"
 API_NAME = f"{PREFIX}-api"
 BUCKETS = ["reports", "conventions", "frontend"]
 # Tables with DynamoDB TTL on the attribute `ttl` (Reference: PENDING_SIGNUP records only).
@@ -190,6 +193,9 @@ TABLES = {
     ]),
     # sk = "<createdAt>#<id>"
     "Notifications": _t("userId", "sk"),
+    "NotificationOutbox": _t("eventId", gsis=[
+        _g("pendingByStatus", "status", "dispatchAt"),
+    ]),
     "Recommendations": _t("studentId", "rank", range_type="N"),
     "SubjectsArchive": _t("year", "subjectId", hash_type="N"),
     "Reference": _t("type", "id"),
@@ -237,12 +243,17 @@ PUBLIC_ROUTES = frozenset(public_routes_from_openapi())
 _SCHEDULED = {
     "config_health": {"schedule": "rate(1 day)", "rule": f"{PREFIX}-config-health-daily",
                       "timeout": 60},
+    "notification_outbox_dispatcher": {
+        "schedule": "rate(1 minute)",
+        "rule": f"{PREFIX}-notification-outbox-dispatch",
+        "timeout": 30,
+    },
 }
 SCHEDULED_LAMBDAS = {name: spec for name, spec in _SCHEDULED.items()
                      if (ROOT / "lambdas" / name / "handler.py").is_file()}
 
-# Lambdas with neither route nor schedule: invoked asynchronously by another Lambda or by hand.
-_EVENT_ONLY = ["recommender"]  # invoked by auth after PUT /v1/me (RECOMMENDER_FUNCTION)
+# Lambdas with no API route or schedule: triggered by events or invoked by another Lambda.
+_EVENT_ONLY = ["recommender", "domain_notification_worker"]
 EVENT_LAMBDAS = [n for n in _EVENT_ONLY if (ROOT / "lambdas" / n / "handler.py").is_file()]
 
 # Every Lambda to package and deploy: with routes first, then the scheduled and event ones.

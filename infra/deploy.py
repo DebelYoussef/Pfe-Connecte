@@ -2,7 +2,7 @@
 
   python infra/deploy.py                  # everything
   python infra/deploy.py --only tables    # tables | buckets | cognito | lambdas | schedule | api
-  python infra/deploy.py --no-schedule    # everything except the optional EventBridge rule
+  python infra/deploy.py --no-schedule    # skips all schedules; outbox notifications will not dispatch
 """
 import argparse
 import io
@@ -447,7 +447,7 @@ def build_zip(lambda_dir, vendor=None):
     return buf.getvalue()
 
 
-def lambda_env(lambda_dir=None):
+def lambda_env(lambda_dir=None, notification_queue_url=None):
     cognito_env = cognito_environment()
     env = {"ALLOWED_ORIGIN": "*",
            # the admin Lambda invokes it asynchronously after a change (schema.md 4.9.1)
@@ -457,6 +457,8 @@ def lambda_env(lambda_dir=None):
            **cognito_env,
            # the auth Lambda invokes it asynchronously after a student profile update
            "RECOMMENDER_FUNCTION": C.function_name("recommender")}
+    if lambda_dir == "notification_outbox_dispatcher" and notification_queue_url:
+        env["DOMAIN_NOTIFICATION_QUEUE_URL"] = notification_queue_url
     for logical in C.TABLES:
         env[f"TABLE_{logical.upper()}"] = C.table_name(logical)
     for logical in C.BUCKETS:
@@ -527,9 +529,175 @@ def ensure_pdf_layer(lam=None):
     return res["LayerVersionArn"]
 
 
+def _get_or_create_queue(sqs, queue_name, attributes):
+    try:
+        return sqs.get_queue_url(QueueName=queue_name)["QueueUrl"]
+    except ClientError as err:
+        if err.response["Error"]["Code"] not in (
+                "QueueDoesNotExist", "AWS.SimpleQueueService.NonExistentQueue"):
+            raise
+    return sqs.create_queue(QueueName=queue_name, Attributes=attributes)["QueueUrl"]
+
+
+def ensure_domain_notification_queue():
+    """Provision the worker queue and DLQ. IAM permissions remain on the external LabRole."""
+    sqs = aws("sqs")
+    dlq_url = _get_or_create_queue(
+        sqs, C.DOMAIN_NOTIFICATION_DLQ_NAME, {"MessageRetentionPeriod": "1209600"})
+    dlq_arn = sqs.get_queue_attributes(
+        QueueUrl=dlq_url, AttributeNames=["QueueArn"])["Attributes"]["QueueArn"]
+    queue_url = _get_or_create_queue(
+        sqs, C.DOMAIN_NOTIFICATION_QUEUE_NAME,
+        {"VisibilityTimeout": "90", "ReceiveMessageWaitTimeSeconds": "20"})
+    queue_arn = sqs.get_queue_attributes(
+        QueueUrl=queue_url, AttributeNames=["QueueArn"])["Attributes"]["QueueArn"]
+    sqs.set_queue_attributes(
+        QueueUrl=dlq_url, Attributes={"MessageRetentionPeriod": "1209600"})
+    sqs.set_queue_attributes(
+        QueueUrl=queue_url,
+        Attributes={
+            "VisibilityTimeout": "90",
+            "ReceiveMessageWaitTimeSeconds": "20",
+            "RedrivePolicy": json.dumps({
+                "deadLetterTargetArn": dlq_arn,
+                "maxReceiveCount": 5,
+            }),
+        },
+    )
+    return queue_url, queue_arn
+
+
+def ensure_domain_notification_event_source(lambda_client, queue_arn):
+    function_name = C.function_name("domain_notification_worker")
+    mappings = []
+    marker = None
+    while True:
+        page = lambda_client.list_event_source_mappings(
+            FunctionName=function_name,
+            EventSourceArn=queue_arn,
+            **({"Marker": marker} if marker else {}),
+        )
+        mappings.extend(page.get("EventSourceMappings", []))
+        marker = page.get("NextMarker")
+        if not marker:
+            break
+    if mappings:
+        lambda_client.update_event_source_mapping(
+            UUID=mappings[0]["UUID"],
+            Enabled=True,
+            BatchSize=10,
+            FunctionResponseTypes=["ReportBatchItemFailures"],
+        )
+        print(f"  ~ SQS trigger {C.DOMAIN_NOTIFICATION_QUEUE_NAME} -> {function_name}")
+        return
+    lambda_client.create_event_source_mapping(
+        FunctionName=function_name,
+        EventSourceArn=queue_arn,
+        Enabled=True,
+        BatchSize=10,
+        FunctionResponseTypes=["ReportBatchItemFailures"],
+    )
+    print(f"  + SQS trigger {C.DOMAIN_NOTIFICATION_QUEUE_NAME} -> {function_name}")
+
+
+def ensure_domain_notification_alarms():
+    """Create queue backlog, DLQ, worker failure, and outbox dispatch alarms without actions."""
+    function_name = C.function_name("domain_notification_worker")
+    dispatcher_name = C.function_name("notification_outbox_dispatcher")
+    log_groups = {
+        function_name: ("domain_notification_failed",
+                        f"{C.DOMAIN_NOTIFICATION_ALARM_PREFIX}-worker-failures",
+                        "WorkerProcessingFailure"),
+        dispatcher_name: ("notification_outbox_dispatch_failed",
+                          f"{C.DOMAIN_NOTIFICATION_ALARM_PREFIX}-outbox-dispatch-failures",
+                          "OutboxDispatchFailure"),
+    }
+    logs = aws("logs")
+    cloudwatch = aws("cloudwatch")
+    try:
+        for lambda_name, (event_name, filter_name, metric_name) in log_groups.items():
+            log_group_name = f"/aws/lambda/{lambda_name}"
+            try:
+                logs.create_log_group(logGroupName=log_group_name)
+            except ClientError as err:
+                if err.response["Error"]["Code"] != "ResourceAlreadyExistsException":
+                    raise
+            logs.put_metric_filter(
+                logGroupName=log_group_name,
+                filterName=filter_name,
+                filterPattern=f'{{ $.event = "{event_name}" }}',
+                metricTransformations=[{
+                    "metricName": metric_name,
+                    "metricNamespace": "PFEConnect/DomainNotifications",
+                    "metricValue": "1",
+                    "defaultValue": 0,
+                }],
+            )
+        alarms = (
+            {
+                "AlarmName": f"{C.DOMAIN_NOTIFICATION_ALARM_PREFIX}-queue-visible",
+                "AlarmDescription": "Notification messages remain visible in the main queue.",
+                "Namespace": "AWS/SQS",
+                "MetricName": "ApproximateNumberOfMessagesVisible",
+                "Dimensions": [{"Name": "QueueName",
+                                "Value": C.DOMAIN_NOTIFICATION_QUEUE_NAME}],
+                "Statistic": "Maximum",
+                "Period": 60,
+                "EvaluationPeriods": 2,
+            },
+            {
+                "AlarmName": f"{C.DOMAIN_NOTIFICATION_ALARM_PREFIX}-dlq-visible",
+                "AlarmDescription": "One or more notification messages reached the DLQ.",
+                "Namespace": "AWS/SQS",
+                "MetricName": "ApproximateNumberOfMessagesVisible",
+                "Dimensions": [{"Name": "QueueName",
+                                "Value": C.DOMAIN_NOTIFICATION_DLQ_NAME}],
+                "Statistic": "Maximum",
+                "Period": 60,
+                "EvaluationPeriods": 1,
+            },
+            {
+                "AlarmName": f"{C.DOMAIN_NOTIFICATION_ALARM_PREFIX}-worker-failures",
+                "AlarmDescription": "The notification worker returned one or more failed records.",
+                "Namespace": "PFEConnect/DomainNotifications",
+                "MetricName": "WorkerProcessingFailure",
+                "Dimensions": [],
+                "Statistic": "Sum",
+                "Period": 60,
+                "EvaluationPeriods": 1,
+            },
+            {
+                "AlarmName": f"{C.DOMAIN_NOTIFICATION_ALARM_PREFIX}-outbox-dispatch-failures",
+                "AlarmDescription": "The notification outbox dispatcher failed to enqueue an event.",
+                "Namespace": "PFEConnect/DomainNotifications",
+                "MetricName": "OutboxDispatchFailure",
+                "Dimensions": [],
+                "Statistic": "Sum",
+                "Period": 60,
+                "EvaluationPeriods": 1,
+            },
+        )
+        for alarm in alarms:
+            cloudwatch.put_metric_alarm(
+                **alarm,
+                ActionsEnabled=False,
+                ComparisonOperator="GreaterThanThreshold",
+                Threshold=0,
+                TreatMissingData="notBreaching",
+            )
+        print("  + notification queue, DLQ, and worker failure alarms (no alarm actions)")
+    except (ClientError, BotoCoreError) as err:
+        if isinstance(err, ClientError) and is_denied(err):
+            print(f"  ! notification alarms were denied by the Learner Lab ({err.response['Error']['Code']}); "
+                  "queue processing continues without alarms.")
+            return
+        raise
+
+
 def ensure_lambdas():
     print("Lambdas")
     lam = aws("lambda")
+    queue_url, queue_arn = ensure_domain_notification_queue()
     role_arn = f"arn:aws:iam::{ACCOUNT}:role/{C.LAMBDA_ROLE}"
     needs_pdf = any(d in C.PDF_LAMBDAS for d in C.FUNCTIONS)
     bundle = needs_pdf and C.PDF_BUNDLE_INSTEAD_OF_LAYER
@@ -549,7 +717,7 @@ def ensure_lambdas():
                 FunctionName=fn, Runtime=C.RUNTIME, Role=role_arn, Handler="handler.handler",
                 Code={"ZipFile": code}, Timeout=C.lambda_timeout(lambda_dir),
                 MemorySize=C.lambda_memory(lambda_dir), Layers=layers,
-                Environment=lambda_env(lambda_dir))
+                Environment=lambda_env(lambda_dir, queue_url))
             lam.get_waiter("function_active_v2").wait(FunctionName=fn)
             print(f"  + {fn} ({len(code)} bytes)")
         else:
@@ -558,9 +726,12 @@ def ensure_lambdas():
             lam.update_function_configuration(
                 FunctionName=fn, Role=role_arn, Timeout=C.lambda_timeout(lambda_dir),
                 MemorySize=C.lambda_memory(lambda_dir), Layers=layers,
-                Environment=lambda_env(lambda_dir))
+                Environment=lambda_env(lambda_dir, queue_url))
             lam.get_waiter("function_updated_v2").wait(FunctionName=fn)
             print(f"  ~ {fn} ({len(code)} bytes)")
+    ensure_domain_notification_event_source(lam, queue_arn)
+    ensure_domain_notification_alarms()
+    print("  ! Verify LabRole has notification queue and outbox DynamoDB permissions.")
 
 
 # ------------------------------------------------------------------- api
@@ -712,7 +883,7 @@ def _has_permission(lam, fn, statement_id):
 
 
 def ensure_schedule():
-    """OPTIONAL: one EventBridge rule per scheduled Lambda (daily config_health).
+    """OPTIONAL: one EventBridge rule per scheduled Lambda.
 
     Idempotent (put_rule and put_targets overwrite, the permission conflict is ignored). It never
     fails the deploy: the Learner Lab may deny events:* or lambda:AddPermission.
@@ -726,7 +897,7 @@ def ensure_schedule():
             fn_arn = lam.get_function(FunctionName=fn)["Configuration"]["FunctionArn"]
             rule_arn = events.put_rule(
                 Name=rule, ScheduleExpression=spec["schedule"], State="ENABLED",
-                Description=f"Daily run of {fn}")["RuleArn"]
+                Description=f"Scheduled run of {fn}")["RuleArn"]
             statement_id = f"events-{rule}"
             if not _has_permission(lam, fn, statement_id):
                 try:
@@ -786,9 +957,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--only", choices=list(STEPS))
     parser.add_argument("--no-schedule", action="store_true",
-                        help="skip the optional EventBridge rule")
+                        help="skip all EventBridge schedules (outbox notifications will not dispatch)")
     args = parser.parse_args()
     print(f"Account {ACCOUNT}, region {C.REGION}")
+    if args.no_schedule and not args.only:
+        print("WARNING: notification outbox dispatch will not run until its EventBridge schedule is enabled.")
     for step_name, step in STEPS.items():
         if args.only and args.only != step_name:
             continue

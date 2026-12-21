@@ -692,15 +692,15 @@ def _sign_attempt(req, convention_id):
         events.append(_event_item(convention_id, "APPROVED", req.user_id, req.role,
                                   at=_next_ms(signed_at), fromState=state, toState="APPROVED",
                                   pdfSha256=doc_hash))
-        # The student enters the journal reminders: stageEtab = etab, lastJournal = the approval day,
+        # The student enters the journal reminders: stageEtab = etab, lastJournal = approval time,
         # kept when the student already has journals (a re-approval after a modification).
         items.append({"Update": {
             "TableName": table_name("users"), "Key": {"userId": _ser(item["studentId"])},
-            "UpdateExpression": "SET #se = :etab, #lj = if_not_exists(#lj, :day)",
+            "UpdateExpression": "SET #se = :etab, #lj = if_not_exists(#lj, :now)",
             "ConditionExpression": "attribute_exists(#uid)",
             "ExpressionAttributeNames": {"#se": "stageEtab", "#lj": "lastJournal",
                                          "#uid": "userId"},
-            "ExpressionAttributeValues": _to_dynamo({":etab": item["etab"], ":day": now[:10]}),
+            "ExpressionAttributeValues": _to_dynamo({":etab": item["etab"], ":now": now}),
         }})
     update = _state_update(item, next_state, now, sets, [], names, values_,
                            " AND ".join(condition), supervised=supervised)

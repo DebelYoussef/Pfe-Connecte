@@ -141,7 +141,7 @@ def test_full_flow_apply_to_approval(stack):
     assert {s["hash"] for s in item["signatures"]} == {item["documentHash"]}
     assert "currentActorId" not in item and "stepSince" not in item
     student = read_item("users", userId="stu-1")
-    assert student["stageEtab"] == "ETAB1" and student["lastJournal"] == item["approvedAt"][:10]
+    assert student["stageEtab"] == "ETAB1" and student["lastJournal"] == item["approvedAt"]
 
     chain = [(e["type"], e.get("fromState"), e.get("toState")) for e in events_of(cid)
              if e["type"] != "FIELDS_UPDATED"]
@@ -382,21 +382,21 @@ def test_request_modification_after_approval_reopens_everything(stack):
     assert (event["type"], event["actorRole"], event["oldHash"], event["fromState"]) == (
         "MODIFIED", "ETU", approved["frozenHash"], "APPROVED") and "reason" not in event
     student = read_item("users", userId="stu-1")
-    assert "stageEtab" not in student and student["lastJournal"] == approved["approvedAt"][:10]
+    assert "stageEtab" not in student and student["lastJournal"] == approved["approvedAt"]
     t = table_of("conventions")
     assert t.query(IndexName="noSupervisor", KeyConditionExpression="noSupervisorEtab = :e",
                    ExpressionAttributeValues={":e": "ETAB1"})["Count"] == 0
 
     # re-approval: the cycle runs again, lastJournal is kept, the indexes are restored
     table_of("users").update_item(Key={"userId": "stu-1"}, UpdateExpression="SET lastJournal = :d",
-                                  ExpressionAttributeValues={":d": "2026-11-30"})
+                                  ExpressionAttributeValues={":d": "2026-11-30T00:00:00Z"})
     assert submit(RESP, cid)[0] == 200
     reach(cid, 3)
     item = item_of(cid)
     assert item["state"] == "APPROVED" and item["shortRef"] == approved["shortRef"]
     assert index_view(item) == {"approvedAt": item["approvedAt"], "noSupervisorEtab": "ETAB1"}
     student = read_item("users", userId="stu-1")
-    assert student["stageEtab"] == "ETAB1" and student["lastJournal"] == "2026-11-30"
+    assert student["stageEtab"] == "ETAB1" and student["lastJournal"] == "2026-11-30T00:00:00Z"
 
 
 @pytest.mark.parametrize("status_,queued", [("ASSIGNED", False), ("ACCEPTED", False),

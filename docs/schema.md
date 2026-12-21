@@ -62,9 +62,11 @@ The first 23 `NotificationType` values (`APPLICATION_RECEIVED` to `REPORT_VALIDA
 | `conventions` | API | Structured template (`GET` and `PUT /v1/templates/convention`) and deadline settings (the deadline `GET` is readable by `ETU` and `RESP`; `PUT` stays `RESP`). Conventions: list, get with audit trail, **`PUT /fields`**, **`POST /sign`**, **`POST /request-modification`**, **`PUT /{id}`** (RESP correction), **`POST /reject`**, **`POST /submit`**, **`GET /pdf-url`**. Uses `common/convention_doc.py` (validation by field type, completion, canonical hash). **Generates the PDFs (FINAL at approval, PREVIEW on demand) and therefore needs the PDF layer** (section 10). 512 MB, 15 s timeout |
 | `supervision` | API | Request and assign copy the snapshot fields. **`GET /v1/students/me/supervision`** (student reads own record) |
 | `journals` | API | Weekly entries with the `JournalState` machine: save, validate, **request changes** |
+| `notification_outbox_dispatcher` | EventBridge, every minute | Queries pending `NotificationOutbox` items and enqueues minimal events to SQS |
+| `domain_notification_worker` | SQS | Consumes supervision and journal notification events and writes fixed-text `Notifications` items idempotently; email publication is disabled |
 | `reports` | API | Upload URL (optional `title`), pending list, **`scope=all` list** (latest version per student through `byCompany` / `byTeacher`), review decisions, PDF URL |
 | `report-ingest` | S3 event | Creates the report version, reads the title from the S3 object metadata and copies the snapshot fields (student, company, teacher, offer) |
-| `notifier` | SNS | SNS → Notifications (the only writer of `Notifications` items; bodies never contain user-written content or field values, see 4.9.2). The SNS message of a convention event carries the convention id, the event type and recipient ids, never a field value |
+| `notifier` | SNS | SNS → Notifications (a writer of `Notifications` items; bodies never contain user-written content or field values, see 4.9.2). The SNS message of a convention event carries the convention id, the event type and recipient ids, never a field value |
 | `notifications` | API | List, mark one read, **mark all read** |
 | `reminders` | EventBridge | Reads `Conventions.stuckByEtab` (reads the summary attributes only): publishes `CONVENTION_STUCK` to the RESP and `CONVENTION_BLOCKED` to the student or company that holds `currentActorId`. Other reminders as before |
 | `verify` | API (public) | Reads one `Conventions` item with a `ProjectionExpression` limited to `state`, `shortRef`, `approvedAt`, `etab` (it never loads `values` or `templateSnapshot`) and the institution name in `Reference` (`ETAB`) |
@@ -364,7 +366,7 @@ A new version is a **new item** with fresh `pending*` attributes, so decisions r
 
 **Mark all read** (`POST /v1/notifications/read-all`): `Query` on `userId` with `FilterExpression #r = :false`, then one `UpdateItem` per item with `ConditionExpression #r = :false` (idempotent, a lost race counts as 0). The 90-day TTL bounds the partition. The number of updated items is returned.
 
-**Write:** `notifier` (create), `notifications` (mark read, mark all read). **Read:** `notifications`.
+**Write:** `domain_notification_worker` (Supervision/Journals create), `notifier` (admin and other SNS-driven create flows), `notifications` (mark read, mark all read). **Read:** `notifications`.
 
 #### 4.9.1 Notifications des administrateurs
 
@@ -380,7 +382,13 @@ The three "issue" types go to **every** `ADM` user (`Users.byRole`), once per is
 
 #### 4.9.2 Notifications par rôle
 
-All the types below are written by `notifier` after an SNS message from the producing Lambda, which sends explicit recipient ids. **Rule: a notification body never contains user-written content.** No comment, name, offer title or report title is ever copied into `title` or `body`: the text is fixed per type and the page shows the content. Levels: `WARNING` when the recipient must act or something is late, otherwise `INFO`. The convention, reminder and `APPLICATION_*` rows describe flows that exist already; their recipients are the ones assumed here and must be aligned with the real `notifier` (Points to confirm).
+Supervision and journal business transactions write a minimal event to `NotificationOutbox` atomically with the business change. The EventBridge-scheduled dispatcher queries `pendingByStatus`, sends batches to SQS, then deletes only events accepted by SQS. If enqueue or outbox deletion fails, the event remains pending and is retried on a later invocation. If SQS accepted a message but deleting its outbox item failed, the same stable `eventId` may be enqueued again; the worker's conditional notification write makes in-app processing idempotent under redelivery. SQS and its DLQ handle retry after enqueue.
+
+The dispatcher requires the `notification_outbox_dispatcher` EventBridge schedule. Deploying with `--no-schedule` disables automatic Outbox delivery until that rule is enabled.
+
+The event contains only recipient and reference identifiers, not convention values, journal content, or private comments. **Rule: a notification body never contains user-written content.** Titles and bodies are fixed per type and the client opens the referenced page. Email publication through SNS is disabled in code and deployment; adding email delivery requires a separately approved idempotency design and recipient-isolation review. No SNS topic, subscription, or email permission is provisioned for this flow.
+
+If a future email design is approved, each SNS email subscription must be isolated to one confirmed recipient and filtered on a `recipientId` message attribute matching that recipient's Cognito `sub` (`FilterPolicyScope=MessageAttributes`). Shared or unfiltered subscriptions are not acceptable. The current publisher does not set these SNS attributes because SNS email is disabled.
 
 **ETU (student)**
 
@@ -442,6 +450,24 @@ All the types below are written by `notifier` after an SNS message from the prod
 `CONVENTION_SIGNED` has no row for the company (it receives `CONVENTION_SIGNATURE_REQUIRED` when the student signs) nor for the responsable (informed when it is its turn); `CONVENTION_CORRECTED` has no row for the responsable (the author). **Convention notifications never contain field values, names or the reason of a rejection or modification**: fixed text plus `refType` / `refId`. The title and body of `CONVENTION_READY_TO_SIGN` and `CONVENTION_MODIFIED` are the same for every recipient role.
 
 The administrator types (`ADM`) are in 4.9.1.
+
+### 4.9.3 NotificationOutbox
+**Key:** PK `eventId` (S)
+
+| Attribute | Type | Notes |
+|---|---|---|
+| `eventId` | S | Stable UUID used as the SQS worker's notification id |
+| `status` | S | `PENDING` while awaiting SQS acceptance; the `pendingByStatus` GSI is queried for this value |
+| `createdAt` | S | Immutable event timestamp, ISO-8601 UTC |
+| `dispatchAt` | S | Initially `createdAt`; moved forward by one minute after a dispatch failure so a failing item cannot starve later events |
+| `attempts` | N | Number of dispatch retries; incremented when an event is deferred |
+| `recipientId`, `type`, `refType`, `refId`, `level` | S | Minimum event fields; no user-written content or sensitive convention data |
+
+| GSI | Key | Serves |
+|---|---|---|
+| `pendingByStatus` | PK `status`, SK `dispatchAt` | Scheduled dispatcher queries due pending events without Scan |
+
+**Write:** Supervision and Journals Lambdas, in the same DynamoDB transaction as each notification-producing business change. **Read/Delete:** `notification_outbox_dispatcher`; successful SQS enqueue is followed by a conditional delete. An event left behind after a successful enqueue may be sent again with its original `eventId`; the worker deduplicates the in-app item.
 
 ### 4.10 Recommendations
 **Key:** PK `studentId` (S), SK `rank` (N, 1..5)
@@ -675,7 +701,7 @@ All errors use `{ error: { code, message, details, requestId } }`.
 5. **Admin list:** `etab` alone is allowed (`byEtabRole` on the partition key only).
 6. **Department issue:** no `DEPARTMENT` value exists in `NotificationRefType`, so `DEPARTMENT_WITHOUT_SPECIALTY` uses `INSTITUTION` with the department id as `refId`. Adding a `DEPARTMENT` ref type would be cleaner.
 7. **Overview freshness:** the three lists come from `ISSUE` items, so they reflect the last check; `since` is `openedAt` (detection time), not the convention's `stepSince`.
-8. **Producers of admin notifications** publish to SNS with explicit recipient ids and `notifier` stays the only writer of `Notifications`.
+8. **Admin notification flow:** producers publish to SNS with explicit recipient ids; `notifier` writes those admin notifications. `domain_notification_worker` separately writes the Supervision and Journals notification events.
 9. **Own role:** the 403 applies only when the requested role differs from the current one; sending the same role is accepted as a no-op.
 10. **Unknown filter values** on the public reference lists return `200` with an empty list, not 404.
 11. **Role changes** do not clean up related data (a former student's applications, a former RESP's pending queue).
@@ -1031,6 +1057,23 @@ Teardown, deploy and seed again: existing `Users` items carry `passwordHash` and
 | IAM (existing LabRole) | `auth` | `cognito-idp:SignUp`, `ConfirmSignUp`, `ResendConfirmationCode`, `InitiateAuth`, `AdminGetUser`, `AdminDeleteUser` |
 | | `admin`, `seed` | `cognito-idp:AdminCreateUser`, `AdminSetUserPassword`, `AdminDeleteUser` |
 | DynamoDB | TTL | Enabled on the `Reference` attribute `ttl` (used by `PENDING_SIGNUP` only) |
+
+### Supervision, Journals and domain notification IAM
+
+`infra/config.py` assigns the externally managed `LabRole` to the Lambda functions; `infra/deploy.py` does not edit its policies. Scope the actions below to the named resources in the deployment account and region. Queries against a GSI require its `table/.../index/...` ARN in addition to the base table ARN.
+
+| Principal/function | Required actions | Resource scope |
+|---|---|---|
+| `supervision` Lambda | `dynamodb:GetItem`, `Query`, `PutItem`, `UpdateItem`, `TransactWriteItems` | `Users`, `Conventions`, `Supervisions`, `NotificationOutbox` and used indexes (`Users/byEtabRole`, `Supervisions/byTeacher`) |
+| `journals` Lambda | `dynamodb:GetItem`, `Query`, `PutItem`, `UpdateItem`, `TransactWriteItems` | `Users`, `Conventions`, `Supervisions`, `Journals`, `NotificationOutbox` and used indexes |
+| `notification_outbox_dispatcher` Lambda | `dynamodb:Query`, `dynamodb:DeleteItem`, `dynamodb:UpdateItem`, `sqs:SendMessage` | `NotificationOutbox` and `NotificationOutbox/pendingByStatus`; the domain notification queue |
+| `domain_notification_worker` Lambda | `sqs:ReceiveMessage`, `sqs:DeleteMessage`, `sqs:ChangeMessageVisibility`, `sqs:GetQueueAttributes`; `dynamodb:PutItem` | The domain notification queue and `Notifications` table |
+| Deployment identity | `dynamodb:ListTables`, `dynamodb:CreateTable`, `dynamodb:DescribeTable`; `sqs:CreateQueue`, `sqs:GetQueueUrl`, `sqs:GetQueueAttributes`, `sqs:SetQueueAttributes`; `lambda:ListEventSourceMappings`, `lambda:CreateEventSourceMapping`, `lambda:UpdateEventSourceMapping`; `events:PutRule`, `events:PutTargets`, `events:DescribeRule`; `lambda:AddPermission`, `lambda:GetPolicy` | The outbox table, notification queue/DLQ, dispatcher schedule, and worker event source mapping. Existing Lambda deployment also needs its normal code/configuration permissions and `iam:PassRole` for `LabRole` |
+| Deployment identity, if CloudWatch alarms are configured | `logs:CreateLogGroup`, `logs:PutMetricFilter`, `cloudwatch:PutMetricAlarm` | Worker and dispatcher log groups and the named alarms |
+
+These are required permissions, not confirmation that the Learner Lab grants them. Verify the effective `LabRole` and deployment identity permissions before integration deployment; no AWS policy is changed by this project code.
+
+The deployment code also creates alarms for visible messages in the main queue (two consecutive 60-second periods), any visible DLQ message (one 60-second period), worker failure log events, and outbox dispatch failure log events (one 60-second period each). Alarm actions are deliberately disabled: configure an approved operator notification destination separately. Structured failure logs identify the `eventId`, notification type, result and error type; dispatcher failures also include the SQS message id when it is known.
 
 ## 15. Points to confirm (authentication change)
 

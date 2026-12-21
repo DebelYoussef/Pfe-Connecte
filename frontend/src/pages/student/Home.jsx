@@ -140,13 +140,16 @@ export default function Home() {
   }, []);
   useEffect(() => {
     function onRecommendationsRefreshed(event) {
-      if (event.detail.error) {
-        setError(event.detail.error);
+      const detail = event.detail;
+      if (!detail) return;
+      if (detail.error) {
+        setError(detail.error);
         return;
       }
+      if (!Array.isArray(detail.recommendations?.items)) return;
       setData((current) =>
         current
-          ? { ...current, recommendations: event.detail.recommendations }
+          ? { ...current, recommendations: detail.recommendations }
           : current,
       );
       setError(null);

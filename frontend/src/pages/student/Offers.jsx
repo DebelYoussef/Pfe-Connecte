@@ -102,11 +102,14 @@ export default function Offers() {
 
   useEffect(() => {
     function onRecommendationsRefreshed(event) {
-      if (event.detail.error) {
-        setError(event.detail.error)
+      const detail = event.detail
+      if (!detail) return
+      if (detail.error) {
+        setError(detail.error)
         return
       }
-      setData((current) => ({ ...current, recommendations: event.detail.recommendations.items }))
+      if (!Array.isArray(detail.recommendations?.items)) return
+      setData((current) => ({ ...current, recommendations: detail.recommendations.items }))
       setError(null)
     }
     window.addEventListener(STUDENT_RECOMMENDATIONS_REFRESHED_EVENT, onRecommendationsRefreshed)

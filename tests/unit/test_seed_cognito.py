@@ -1,5 +1,6 @@
 """infra/seed.py: Cognito users first, then every id that refers to a user is a sub."""
 import subprocess
+import site
 import sys
 
 import pytest
@@ -13,8 +14,11 @@ import seed
 
 def test_dry_run_needs_no_aws():
     out = subprocess.run([sys.executable, str(INFRA / "seed.py"), "--dry-run"], capture_output=True,
-                         text=True, env={"PATH": "/usr/bin:/bin", "AWS_EC2_METADATA_DISABLED": "true"},
-                         timeout=60)
+                         text=True, env={
+                             "PATH": "/usr/bin:/bin",
+                             "AWS_EC2_METADATA_DISABLED": "true",
+                             "PYTHONUSERBASE": site.getuserbase(),
+                         }, timeout=60)
     assert out.returncode == 0, out.stderr
     assert "Users" in out.stdout and "273" in out.stdout and "Test1234!" in out.stdout
     assert "ids" in out.stdout and "change" in out.stdout
