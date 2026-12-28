@@ -12,14 +12,19 @@ import {
   markNotificationRead as markRealNotificationRead,
   markAllRead as markAllRealNotificationsRead,
 } from "./services.notifications";
+import {
+  REAL as SUPERVISION_REAL,
+  listSupervisionRequests,
+  respondToSupervision as respondToRealSupervision,
+} from "./services.supervision";
 
 export const REAL = {
   me: true,
   expertise: true,
-  supervisions: false,
-  journals: false,
-  reports: false,
-  reportPdf: false,
+  supervisions: SUPERVISION_REAL.supervision,
+  journals: true,
+  reports: true,
+  reportPdf: true,
   notifications: NOTIFICATIONS_REAL.notifications,
 };
 
@@ -577,11 +582,59 @@ export function subscribeToTeacherData(listener) {
   return () => listeners.delete(listener);
 }
 
-export function getRequestedSupervisionCount() {
+async function fetchSupervisionsByStatus(status) {
+  const items = [];
+  let cursor;
+  do {
+    const page = await listSupervisionRequests({
+      status,
+      limit: 100,
+      cursor,
+    });
+    items.push(...page.items);
+    cursor = page.nextCursor || null;
+  } while (cursor);
+  return items;
+}
+
+async function fetchAllTeacherReports() {
+  const items = [];
+  let cursor;
+  do {
+    const query = new URLSearchParams({ scope: "all", limit: "100" });
+    if (cursor) query.set("cursor", cursor);
+    const page = await api(`/v1/reports?${query}`);
+    items.push(...page.items);
+    cursor = page.nextCursor || null;
+  } while (cursor);
+  return items.map((item) => ({
+    ...item,
+    reportTitle: item.title || item.offerTitle,
+  }));
+}
+
+export async function getRequestedSupervisionCount() {
+  if (REAL.supervisions) {
+    return (await fetchSupervisionsByStatus("REQUESTED")).length;
+  }
   return store.supervisions.filter((item) => item.status === "REQUESTED").length;
 }
 
 export async function listMySupervisions({ status, limit, cursor } = {}) {
+  if (REAL.supervisions) {
+    if (status) return listSupervisionRequests({ status, limit, cursor });
+    const statuses = ["REQUESTED", "ACCEPTED", "ASSIGNED", "DECLINED"];
+    const pages = await Promise.all(
+      statuses.map(fetchSupervisionsByStatus),
+    );
+    return {
+      items: pages.flat().sort(
+        (left, right) =>
+          (right.requestedAt || "").localeCompare(left.requestedAt || ""),
+      ),
+      nextCursor: null,
+    };
+  }
   const filtered = store.supervisions
     .filter((item) => !status || item.status === status)
     .sort((left, right) => right.requestedAt.localeCompare(left.requestedAt));
@@ -596,6 +649,11 @@ export async function listMySupervisions({ status, limit, cursor } = {}) {
 }
 
 export async function respondToSupervision(studentId, decision) {
+  if (REAL.supervisions) {
+    const updated = await respondToRealSupervision(studentId, decision);
+    window.dispatchEvent(new Event("pfe:teacher-data-changed"));
+    return updated;
+  }
   if (!["ACCEPTED", "DECLINED"].includes(decision)) {
     throw Object.assign(new Error("Décision de supervision invalide."), {
       status: 400,
@@ -617,6 +675,20 @@ export async function respondToSupervision(studentId, decision) {
 }
 
 export async function listStudentJournals(studentId) {
+  if (REAL.journals) {
+    const items = [];
+    let cursor;
+    do {
+      const query = new URLSearchParams({ limit: "100" });
+      if (cursor) query.set("cursor", cursor);
+      const page = await api(
+        `/v1/students/${encodeURIComponent(studentId)}/journals?${query}`,
+      );
+      items.push(...page.items);
+      cursor = page.nextCursor || null;
+    } while (cursor);
+    return { items, nextCursor: null };
+  }
   const supervision = store.supervisions.find(
     (item) =>
       item.studentId === studentId &&
@@ -631,8 +703,14 @@ export async function listStudentJournals(studentId) {
   return wait({ items, nextCursor: null });
 }
 
-// NOT IN API YET: The teacher API exposes only the reports pending for review.
 export async function listStudentReports(studentId) {
+  if (REAL.reports) {
+    const items = await fetchAllTeacherReports();
+    return {
+      items: items.filter((item) => item.studentId === studentId),
+      nextCursor: null,
+    };
+  }
   const supervision = store.supervisions.find(
     (item) =>
       item.studentId === studentId &&
@@ -649,6 +727,24 @@ export async function listStudentReports(studentId) {
 }
 
 export async function listTeacherStudents() {
+  if (REAL.supervisions) {
+    const [accepted, assigned] = await Promise.all([
+      fetchSupervisionsByStatus("ACCEPTED"),
+      fetchSupervisionsByStatus("ASSIGNED"),
+    ]);
+    const reports = await fetchAllTeacherReports();
+    const reportsByStudent = new Map(
+      reports.map((report) => [report.studentId, report]),
+    );
+    return [...accepted, ...assigned]
+      .sort((left, right) =>
+        (left.studentName || "").localeCompare(right.studentName || "", "fr"),
+      )
+      .map((item) => ({
+        ...item,
+        latestReport: reportsByStudent.get(item.studentId) || null,
+      }));
+  }
   const { items: supervisions } = await listMySupervisions();
   const supervised = supervisions.filter((item) =>
     ["ACCEPTED", "ASSIGNED"].includes(item.status),
@@ -665,6 +761,9 @@ export async function listTeacherStudents() {
 }
 
 export async function listLatestTeacherReports() {
+  if (REAL.reports) {
+    return { items: await fetchAllTeacherReports(), nextCursor: null };
+  }
   const studentsWithReports = await listTeacherStudents();
   return {
     items: studentsWithReports
@@ -688,6 +787,17 @@ export async function reviewReport(studentId, version, { decision, comment = "" 
       new Error("Un commentaire de 1 à 2000 caractères est requis."),
       { status: 400 },
     );
+  }
+
+  if (REAL.reports) {
+    const body = { decision };
+    if (comment) body.comment = comment.trim();
+    const updated = await api(
+      `/v1/reports/${encodeURIComponent(studentId)}/${version}/review`,
+      { method: "POST", body },
+    );
+    window.dispatchEvent(new Event("pfe:teacher-data-changed"));
+    return { ...updated, reportTitle: updated.title || updated.offerTitle };
   }
 
   const supervision = store.supervisions.find(
@@ -766,6 +876,11 @@ export async function reviewReportAsCompany(
 }
 
 export async function getReportPdfUrl(studentId, version) {
+  if (REAL.reportPdf) {
+    return api(
+      `/v1/reports/${encodeURIComponent(studentId)}/${version}/pdf-url`,
+    );
+  }
   const supervision = store.supervisions.find(
     (item) =>
       item.studentId === studentId &&

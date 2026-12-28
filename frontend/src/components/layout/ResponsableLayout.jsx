@@ -16,7 +16,7 @@ import {
 import { mapConventionError } from "../../lib/conventionErrors";
 import {
   RESPONSABLE_DATA_CHANGED_EVENT,
-  getWithoutSupervisorCount,
+  getSupervisionSummary,
   listConventions,
   listNotifications,
   markNotificationRead,
@@ -33,7 +33,7 @@ const notificationService = {
 export default function ResponsableLayout() {
   const [counts, setCounts] = useState({
     toSign: 0,
-    withoutSupervisor: getWithoutSupervisorCount(),
+    withoutSupervisor: 0,
   });
   const [error, setError] = useState(null);
 
@@ -42,16 +42,15 @@ export default function ResponsableLayout() {
     const reload = async () => {
       setError(null);
       try {
-        const [all, withoutSupervisor] = await Promise.all([
+        const [all, supervision] = await Promise.all([
           fetchAllResponsibleConventions(listConventions),
-          // NEEDS BACKEND: this supervision-dependent list intentionally stays on the mock path.
-          fetchAllResponsibleConventions(listConventions, { withoutSupervisor: true }),
+          getSupervisionSummary(),
         ]);
         if (!active) return;
         const conventionCounts = getResponsibleConventionCounts(all);
         setCounts({
           toSign: conventionCounts.toSign,
-          withoutSupervisor: getWithoutSupervisorCount(withoutSupervisor),
+          withoutSupervisor: supervision.withoutSupervisorCount,
         });
       } catch (loadError) {
         if (active) {
@@ -103,7 +102,7 @@ export default function ResponsableLayout() {
       notificationRouteMap={notificationRouteMaps.RESP}
       notificationService={notificationService}
       errorBanner={error ? {
-        title: "Impossible de mettre à jour les compteurs des conventions",
+        title: "Impossible de mettre à jour les compteurs",
         message: error.message || "Une erreur est survenue.",
         onRetry: () => {
           window.dispatchEvent(new Event(RESPONSABLE_DATA_CHANGED_EVENT));

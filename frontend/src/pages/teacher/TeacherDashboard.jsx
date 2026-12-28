@@ -76,7 +76,11 @@ function ZoneSkeleton({ lines = 3 }) {
 }
 
 function studentStatus(student) {
-  if (!student.latestReport) return "En cours";
+  if (!student.latestReport) {
+    return student.status === "ASSIGNED"
+      ? "Affecté par le responsable"
+      : "Encadrement accepté";
+  }
   if (student.latestReport.status === "CHANGES_REQUESTED")
     return "Modifications demandées";
   if (student.latestReport.status === "VALIDATED") return "Validé";
@@ -234,7 +238,7 @@ export default function TeacherDashboard() {
             <header>
               <div>
                 <p className="eyebrow">VOTRE PORTEFEUILLE</p>
-                <h2>Mes étudiants</h2>
+                <h3>Mes étudiants</h3>
               </div>
               <Link to="/teacher/etudiants">
                 Voir tous <ChevronRight size={15} />
@@ -253,8 +257,8 @@ export default function TeacherDashboard() {
                       to={`/teacher/etudiants/${student.studentId}`}
                     >
                       <span>
-                        <strong>{student.studentName}</strong>
-                        <small>{student.subjectTitle}</small>
+                        {student.studentName && <strong>{student.studentName}</strong>}
+                        {student.subjectTitle && <small>{student.subjectTitle}</small>}
                       </span>
                       <span className="teacher-dashboard-row-end">
                         {studentStatus(student)}
@@ -276,7 +280,7 @@ export default function TeacherDashboard() {
             <header>
               <div>
                 <p className="eyebrow">À DÉCIDER</p>
-                <h2>Demandes d’encadrement</h2>
+                <h3>Demandes d’encadrement</h3>
               </div>
               <Link to="/teacher/demandes">
                 Voir toutes <ChevronRight size={15} />
@@ -294,14 +298,14 @@ export default function TeacherDashboard() {
                 {requests.slice(0, 4).map((request) => (
                   <li key={request.studentId}>
                     <span className="teacher-request-preview">
-                      <strong>{request.studentName}</strong>
-                      <small>{request.subjectTitle}</small>
-                      <small>Reçue le {formatDate(request.requestedAt)}</small>
+                      {request.studentName && <strong>{request.studentName}</strong>}
+                      {request.subjectTitle && <small>{request.subjectTitle}</small>}
+                      {request.requestedAt && <small>Reçue le {formatDate(request.requestedAt)}</small>}
                     </span>
                     <span className="teacher-request-preview-actions">
                       <button
                         type="button"
-                        aria-label={`Accepter la demande de ${request.studentName}`}
+                        aria-label={`Accepter la demande de ${request.studentName || "l’étudiant"}`}
                         onClick={() =>
                           setConfirmation({
                             studentId: request.studentId,
@@ -315,7 +319,7 @@ export default function TeacherDashboard() {
                       </button>
                       <button
                         type="button"
-                        aria-label={`Refuser la demande de ${request.studentName}`}
+                        aria-label={`Refuser la demande de ${request.studentName || "l’étudiant"}`}
                         onClick={() =>
                           setConfirmation({
                             studentId: request.studentId,
@@ -354,7 +358,7 @@ export default function TeacherDashboard() {
             <header>
               <div>
                 <p className="eyebrow">DOCUMENTS</p>
-                <h2>Rapports PFE</h2>
+                <h3>Rapports PFE</h3>
               </div>
               <Link to="/teacher/rapports">
                 Voir tous <ChevronRight size={15} />
@@ -398,7 +402,7 @@ export default function TeacherDashboard() {
             <header>
               <div>
                 <p className="eyebrow">SUIVI</p>
-                <h2>À traiter</h2>
+                <h3>À traiter</h3>
               </div>
             </header>
             {supervisions.error || students.error ? (
@@ -441,7 +445,7 @@ export default function TeacherDashboard() {
             <header>
               <div>
                 <p className="eyebrow">ACTIVITÉ RÉCENTE</p>
-                <h2>Dernières notifications</h2>
+                <h3>Dernières notifications</h3>
               </div>
               <Link to="/teacher/notifications" aria-label="Toutes les notifications">
                 Voir tout <ChevronRight size={15} />
@@ -481,7 +485,9 @@ export default function TeacherDashboard() {
             ? "Accepter cette demande ?"
             : "Refuser cette demande ?"
         }
-        body={`Confirmez votre réponse à la demande de ${confirmation?.studentName || ""}.`}
+        body={confirmation?.studentName
+          ? `Confirmez votre réponse à la demande de ${confirmation.studentName}.`
+          : "Confirmez votre réponse à cette demande."}
         confirmLabel={
           confirmation?.decision === "ACCEPTED" ? "Accepter" : "Refuser"
         }

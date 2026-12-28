@@ -13,7 +13,6 @@ import {
   listTeacherNotifications,
   markTeacherNotificationRead,
   markAllTeacherNotificationsRead,
-  subscribeToTeacherData,
 } from "../../services.teacher";
 import { notificationRouteMaps } from "../../lib/notificationRouting";
 
@@ -24,7 +23,8 @@ const notificationService = {
 };
 
 export default function TeacherLayout() {
-  const [requestCount, setRequestCount] = useState(getRequestedSupervisionCount);
+  const [requestCount, setRequestCount] = useState(0);
+  const [supervisionError, setSupervisionError] = useState(null);
   const navItems = useMemo(
     () => [
       { to: "/teacher", label: "Tableau de bord", icon: LayoutDashboard, end: true },
@@ -48,10 +48,26 @@ export default function TeacherLayout() {
   );
 
   useEffect(
-    () =>
-      subscribeToTeacherData(() =>
-        setRequestCount(getRequestedSupervisionCount()),
-      ),
+    () => {
+      let active = true;
+      const refresh = async () => {
+        try {
+          const count = await getRequestedSupervisionCount();
+          if (active) {
+            setRequestCount(count);
+            setSupervisionError(null);
+          }
+        } catch (error) {
+          if (active) setSupervisionError(error);
+        }
+      };
+      void refresh();
+      window.addEventListener("pfe:teacher-data-changed", refresh);
+      return () => {
+        active = false;
+        window.removeEventListener("pfe:teacher-data-changed", refresh);
+      };
+    },
     [],
   );
 
@@ -62,6 +78,11 @@ export default function TeacherLayout() {
       profilePath="/teacher/profil"
       notificationRouteMap={notificationRouteMaps.ENS}
       notificationService={notificationService}
+      errorBanner={supervisionError ? {
+        title: "Impossible de mettre à jour le nombre de demandes",
+        message: supervisionError.message || "Une erreur est survenue.",
+        onRetry: () => window.dispatchEvent(new Event("pfe:teacher-data-changed")),
+      } : null}
     />
   );
 }

@@ -59,7 +59,7 @@ function normalize(value) {
 }
 
 function matchesExpertise(item, expertise) {
-  const subject = normalize(`${item.subjectTitle} ${item.specialty}`);
+  const subject = normalize([item.subjectTitle, item.specialty].filter(Boolean).join(" "));
   return expertise.some((tag) => {
     const term = normalize(tag).trim();
     return term && subject.includes(term);
@@ -170,7 +170,7 @@ export default function TeacherRequests() {
         if (right.status === "REQUESTED" && left.status !== "REQUESTED") {
           return 1;
         }
-        return right.requestedAt.localeCompare(left.requestedAt);
+        return (right.requestedAt || "").localeCompare(left.requestedAt || "");
       });
   }, [items, query, filter]);
 
@@ -284,7 +284,7 @@ export default function TeacherRequests() {
         <header className="rq-list-heading">
           <div>
             <span className="rq-eyebrow">CANDIDATURES REÇUES</span>
-            <h2>Demandes d’encadrement</h2>
+            <h3>Demandes d’encadrement</h3>
           </div>
           {!loading && !error && (
             <span className="rq-results">
@@ -357,8 +357,8 @@ export default function TeacherRequests() {
                     {initials(item.studentName)}
                   </span>
                   <div className="rq-person">
-                    <h3>{item.studentName}</h3>
-                    <span>{item.specialty}</span>
+                    {item.studentName && <h3>{item.studentName}</h3>}
+                    {item.specialty && <span>{item.specialty}</span>}
                   </div>
                   <StatusBadge
                     status={item.status}
@@ -366,8 +366,12 @@ export default function TeacherRequests() {
                   />
                 </header>
                 <div className="rq-subject">
-                  <span>SUJET PROPOSÉ</span>
-                  <strong>{item.subjectTitle}</strong>
+                  {item.subjectTitle && (
+                    <>
+                      <span>SUJET PROPOSÉ</span>
+                      <strong>{item.subjectTitle}</strong>
+                    </>
+                  )}
                   {matchesExpertise(item, expertise) && (
                     <span className="rq-expertise">
                       Correspond à votre expertise
@@ -375,18 +379,9 @@ export default function TeacherRequests() {
                   )}
                 </div>
                 <div className="rq-meta">
-                  <span>
-                    <small>Entreprise</small>
-                    <b>{item.companyName}</b>
-                  </span>
-                  <span>
-                    <small>Établissement</small>
-                    <b>{item.etab}</b>
-                  </span>
-                  <span>
-                    <small>Reçue le</small>
-                    <b>{formatReceivedDate(item.requestedAt)}</b>
-                  </span>
+                  {item.companyName && <span><small>Entreprise</small><b>{item.companyName}</b></span>}
+                  {item.etab && <span><small>Établissement</small><b>{item.etab}</b></span>}
+                  {item.requestedAt && <span><small>Reçue le</small><b>{formatReceivedDate(item.requestedAt)}</b></span>}
                 </div>
                 {item.status === "REQUESTED" && (
                   <footer className="rq-actions">

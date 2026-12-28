@@ -10,7 +10,8 @@ import Tooltip from '../../components/ui/Tooltip'
 import useInternshipStatus from '../../hooks/useInternshipStatus'
 import useReferenceData from '../../hooks/useReferenceData'
 import { getUser } from '../../auth'
-import { getMe, getMySupervision, listTeachers, requestSupervision } from '../../services'
+import { getMe } from '../../services'
+import { getMySupervision, listTeachers, requestSupervision } from '../../services.supervision'
 
 function initialsFor(teacher) {
   return [teacher.firstName, teacher.lastName].filter(Boolean).map((name) => name[0]).join('').slice(0, 2).toUpperCase()
@@ -26,7 +27,6 @@ export default function Supervisor() {
   const [supervision, setSupervision] = useState(null)
   const [teachers, setTeachers] = useState([])
   const [nextCursor, setNextCursor] = useState(null)
-  const [directoryUnavailable, setDirectoryUnavailable] = useState(false)
   const [directoryFailed, setDirectoryFailed] = useState(false)
   const [directoryRetrying, setDirectoryRetrying] = useState(false)
   const [query, setQuery] = useState('')
@@ -39,25 +39,19 @@ export default function Supervisor() {
   const [requesting, setRequesting] = useState(false)
   const referenceData = useReferenceData()
 
-  const loadDirectory = useCallback(async ({ etab, cursor, append = false } = {}) => {
+  const loadDirectory = useCallback(async ({ cursor, append = false } = {}) => {
     setDirectoryRetrying(!append)
     if (append) setLoadingMore(true)
     setDirectoryFailed(false)
-    setDirectoryUnavailable(false)
     setError(null)
     try {
-      const directory = await listTeachers({ etab, cursor })
+      const directory = await listTeachers({ cursor })
       setTeachers((current) => append ? [...current, ...directory.items] : directory.items)
       setNextCursor(directory.nextCursor)
       return true
     } catch (directoryError) {
       setDirectoryFailed(true)
-      const unavailable =
-        directoryError?.status === 404 ||
-        directoryError?.status === 0 ||
-        directoryError?.code === 'NETWORK_ERROR'
-      setDirectoryUnavailable(unavailable)
-      if (!unavailable) setError(directoryError)
+      setError(directoryError)
       return false
     } finally {
       setDirectoryRetrying(false)
@@ -84,7 +78,7 @@ export default function Supervisor() {
         setProfile(nextProfile)
         setSupervision(nextSupervision)
         if (!nextSupervision || nextSupervision.status === 'DECLINED') {
-          await loadDirectory({ etab: nextProfile.etab })
+          await loadDirectory()
           if (!active) return
         }
       })
@@ -106,12 +100,12 @@ export default function Supervisor() {
   }, [teachers, query, expertiseFilter])
 
   async function loadMore() {
-    if (!nextCursor || !profile?.etab || loadingMore) return
-    await loadDirectory({ etab: profile.etab, cursor: nextCursor, append: true })
+    if (!nextCursor || loadingMore) return
+    await loadDirectory({ cursor: nextCursor, append: true })
   }
 
   const retryDirectory = () => {
-    if (profile?.etab) void loadDirectory({ etab: profile.etab })
+    void loadDirectory()
   }
 
   async function request() {
@@ -153,13 +147,10 @@ export default function Supervisor() {
           <div className="teacher-avatar">{initialsFor(supervision)}</div>
           <div className="supervision-card-content">
             <div className="supervision-card-heading">
-              <h2>{requested ? `Demande envoyée à ${teacherName}` : supervision.status === 'DECLINED' ? `Demande déclinée par ${teacherName}` : teacherName}</h2>
+              <h3>{requested ? `Demande envoyée à ${teacherName}` : supervision.status === 'DECLINED' ? `Demande déclinée par ${teacherName}` : teacherName}</h3>
               <StatusBadge status={supervision.status} />
             </div>
-            <p><strong>Établissement</strong> {supervision.etab || '—'}</p>
-            <div className="offer-skills supervisor-expertise">
-              {(supervision.expertise ?? []).map((item) => <span key={item}>{item}</span>)}
-            </div>
+            {supervision.etab && <p><strong>Établissement</strong> {supervision.etab}</p>}
             {requested && <p className="muted-copy supervisor-note">Vous serez notifié de sa réponse.</p>}
             {assigned && <p className="muted-copy supervisor-note">Seul le responsable peut modifier cette affectation.</p>}
           </div>
@@ -175,7 +166,7 @@ export default function Supervisor() {
         <div className="teacher-directory">
           <div className="directory-head supervisor-directory-head">
             <div><h2>Annuaire des enseignants</h2><p>Enseignants de {institutionName}.</p></div>
-            <Tooltip content={directoryFailed ? "L’annuaire est indisponible." : "Rechercher par nom ou expertise"}>
+            <Tooltip content="Rechercher par nom ou expertise">
               <label>
                 <Search aria-hidden="true" size={16} />
                 <input aria-label="Rechercher par nom ou expertise" placeholder="Rechercher par nom ou expertise" value={query} disabled={directoryFailed} onChange={(event) => setQuery(event.target.value)} />
@@ -188,10 +179,9 @@ export default function Supervisor() {
               <button type="button" className={expertiseFilter === expertise ? 'active' : ''} aria-pressed={expertiseFilter === expertise} key={expertise} onClick={() => setExpertiseFilter(expertise)}>{expertise}</button>
             ))}
           </div>
-          {/* NEEDS BACKEND (supervision): the teacher directory depends on the deployed /v1/teachers route. */}
-          {directoryUnavailable ? (
+          {directoryFailed ? (
             <div className="supervision-empty" role="status">
-              <strong>Le service d'encadrement n'est pas encore disponible.</strong>
+              <strong>Impossible de charger l’annuaire.</strong>
               <Tooltip content={directoryRetrying ? 'Chargement de l’annuaire…' : 'Réessayer de charger l’annuaire.'}>
                 <span className="convention-disabled-action" tabIndex={directoryRetrying ? 0 : undefined}>
                   <button className="secondary-button" type="button" disabled={directoryRetrying} onClick={retryDirectory}>
@@ -206,7 +196,7 @@ export default function Supervisor() {
                 <article className="teacher-card" key={teacher.userId}>
                   <div className="teacher-avatar">{initialsFor(teacher)}</div>
                   <h3>{teacher.firstName} {teacher.lastName}</h3>
-                  <p>{teacher.etab}</p>
+                  {teacher.etab && <p>{teacher.etab}</p>}
                   <div className="offer-skills">{(teacher.expertise ?? []).map((item) => <span key={item}>{item}</span>)}</div>
                   <button className="hero-button" type="button" onClick={() => setSelected(teacher)}>Demander cet encadrant</button>
                 </article>

@@ -36,6 +36,10 @@
   margin-bottom: 20px;
 }
 
+.ts-stats {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
 .ts-stat,
 .rq-stat,
 .rp-stat {
@@ -131,8 +135,8 @@
   margin-bottom: 18px;
 }
 
-.ts-list-heading h2,
-.rq-list-heading h2,
+.ts-list-heading h3,
+.rq-list-heading h3,
 .rp-list-heading h2 {
   margin: 6px 0 0;
   font: 550 23px/1.2 var(--serif);

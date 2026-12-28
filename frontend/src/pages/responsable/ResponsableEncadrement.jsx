@@ -8,16 +8,9 @@ import ConfirmDialog from "../../components/ui/ConfirmDialog";
 import Toast from "../../components/ui/Toast";
 import {
   assignSupervisor,
-  getAssignedSupervisorCount,
-  listConventions,
+  getSupervisionSummary,
   listTeachers,
 } from "../../services.responsable";
-
-const EXPERTISE_OPTIONS = [
-  "python", "java", "aws", "docker", "react", "sql", "spring",
-  "linux", "kubernetes", "django", "typescript", "git",
-  "mongodb", "node", "angular",
-];
 
 function initials(teacher) {
   return [teacher.firstName, teacher.lastName]
@@ -49,21 +42,16 @@ export default function ResponsableEncadrement() {
   const [selectedTeacher, setSelectedTeacher] = useState(null);
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState("");
-  const [affectedCount, setAffectedCount] = useState(getAssignedSupervisorCount());
   const [withoutSupervisorCount, setWithoutSupervisorCount] = useState(0);
 
   async function loadConventionQueue() {
     setLoading(true);
     setError(null);
     try {
-      const [page, all] = await Promise.all([
-        listConventions({ withoutSupervisor: true, limit: 5 }),
-        listConventions({ withoutSupervisor: true, limit: 100 }),
-      ]);
+      const page = await getSupervisionSummary({ limit: 5 });
       setConventions(page.items);
-      setWithoutSupervisorCount(all.items.length);
+      setWithoutSupervisorCount(page.withoutSupervisorCount);
       setNextCursor(page.nextCursor);
-      setAffectedCount(getAssignedSupervisorCount());
     } catch (loadError) {
       setError(loadError);
     } finally {
@@ -89,13 +77,10 @@ export default function ResponsableEncadrement() {
     if (!nextCursor || loadingMore) return;
     setLoadingMore(true);
     try {
-      const result = await listConventions({
-        withoutSupervisor: true,
-        limit: 5,
-        cursor: nextCursor,
-      });
+      const result = await getSupervisionSummary({ limit: 5, cursor: nextCursor });
       setConventions((current) => [...current, ...result.items]);
       setNextCursor(result.nextCursor);
+      setWithoutSupervisorCount(result.withoutSupervisorCount);
     } catch (loadError) {
       setError(loadError);
     } finally {
@@ -103,14 +88,20 @@ export default function ResponsableEncadrement() {
     }
   }
 
+  const expertiseOptions = useMemo(
+    () => [...new Set(teachers.flatMap((teacher) => teacher.expertise || []))].sort(
+      (left, right) => left.localeCompare(right, "fr"),
+    ),
+    [teachers],
+  );
   const visibleTeachers = useMemo(() => {
     const normalizedQuery = query.trim().toLocaleLowerCase("fr");
     return teachers.filter((teacher) => {
       const haystack =
-        `${teacher.firstName} ${teacher.lastName} ${teacher.expertise.join(" ")}`.toLocaleLowerCase("fr");
+        `${teacher.firstName} ${teacher.lastName} ${(teacher.expertise || []).join(" ")}`.toLocaleLowerCase("fr");
       return (
         (!normalizedQuery || haystack.includes(normalizedQuery)) &&
-        (!expertise || teacher.expertise.includes(expertise))
+        (!expertise || (teacher.expertise || []).includes(expertise))
       );
     });
   }, [expertise, query, teachers]);
@@ -119,7 +110,7 @@ export default function ResponsableEncadrement() {
     if (!activeStudent) return false;
     const subject = `${activeStudent.subjectTitle} ${activeStudent.specialty || ""}`
       .toLocaleLowerCase("fr");
-    return teacher.expertise.some((value) =>
+    return (teacher.expertise || []).some((value) =>
       subject.includes(value.toLocaleLowerCase("fr")),
     );
   }
@@ -135,9 +126,11 @@ export default function ResponsableEncadrement() {
       setActiveStudent(null);
       await loadConventionQueue();
     } catch (assignmentError) {
-      setError(assignmentError);
       setSelectedTeacher(null);
-      if (assignmentError?.status === 409) await loadConventionQueue();
+      if ([404, 409].includes(assignmentError?.status)) {
+        await loadConventionQueue();
+      }
+      setError(assignmentError);
     } finally {
       setBusy(false);
     }
@@ -152,7 +145,7 @@ export default function ResponsableEncadrement() {
       />
       {error && (
         <ErrorBanner
-          title={error.status === 409 ? "Affectation impossible" : "Impossible de charger l’encadrement"}
+          title={[404, 409].includes(error.status) ? "Affectation impossible" : "Impossible de charger l’encadrement"}
           message={error.message || "Une erreur est survenue."}
           onRetry={() => void loadConventionQueue()}
         />
@@ -161,10 +154,6 @@ export default function ResponsableEncadrement() {
         <article>
           <strong>{withoutSupervisorCount}</strong>
           <span>Sans encadrant</span>
-        </article>
-        <article>
-          <strong>{affectedCount}</strong>
-          <span>Affectés cette session</span>
         </article>
       </div>
       {loading ? (
@@ -278,7 +267,7 @@ export default function ResponsableEncadrement() {
               >
                 Toutes
               </button>
-              {EXPERTISE_OPTIONS.map((option) => (
+              {expertiseOptions.map((option) => (
                 <button
                   type="button"
                   className={expertise === option ? "active" : ""}
@@ -303,7 +292,7 @@ export default function ResponsableEncadrement() {
                         {matching && <span className="responsable-match-label">Correspond au sujet</span>}
                       </div>
                       <div className="responsable-teacher-skills">
-                        {teacher.expertise.map((skill) => <span key={skill}>{skill}</span>)}
+                        {(teacher.expertise || []).map((skill) => <span key={skill}>{skill}</span>)}
                       </div>
                       <button
                         type="button"

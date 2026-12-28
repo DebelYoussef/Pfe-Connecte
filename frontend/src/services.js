@@ -39,6 +39,12 @@ import {
   markNotificationRead as markRealNotificationRead,
   markAllRead as markAllRealNotificationsRead,
 } from "./services.notifications";
+import {
+  REAL as SUPERVISION_REAL,
+  getMySupervision as getRealMySupervision,
+  listTeachers as listRealTeachers,
+  requestSupervision as requestRealSupervision,
+} from "./services.supervision";
 
 // REAL/MOCK SWITCH. true = real API (src/api.js), false = the previous mock, per group.
 // Flip one group back to false if something breaks. Edit it here: the mock state below is built
@@ -52,7 +58,8 @@ const REAL = {
   deadline: CONVENTION_REAL.deadline,
   pdf: CONVENTION_REAL.pdf,
   notifications: NOTIFICATIONS_REAL.notifications,
-  teachers: true,
+  teachers: SUPERVISION_REAL.teachers,
+  supervision: SUPERVISION_REAL.supervision,
 };
 export { REAL };
 export const MOCK_SCENARIO = "supervised";
@@ -406,6 +413,7 @@ export async function getConventionPdfUrl(id) {
   });
 }
 export async function getMySupervision() {
+  if (REAL.supervision) return getRealMySupervision();
   return wait(mockSupervision);
 }
 const teacherDirectory = [
@@ -446,15 +454,7 @@ const teacherDirectory = [
   },
 ];
 export async function listTeachers({ etab, expertise, limit = 20, cursor } = {}) {
-  if (REAL.teachers) {
-    const query = new URLSearchParams();
-    if (expertise) query.set("expertise", expertise);
-    if (cursor) query.set("cursor", cursor);
-    query.set("limit", String(limit));
-    const suffix = query.toString();
-    return api(`/v1/teachers${suffix ? `?${suffix}` : ""}`);
-  }
-  // NEEDS BACKEND (supervision): local directory data is only the disabled REAL.teachers fallback.
+  if (REAL.teachers) return listRealTeachers({ expertise, limit, cursor });
   const matches = teacherDirectory.filter(
     (teacher) => !etab || teacher.etab === etab,
   );
@@ -466,6 +466,7 @@ export async function listTeachers({ etab, expertise, limit = 20, cursor } = {})
   });
 }
 export async function requestSupervision(teacherId) {
+  if (REAL.supervision) return requestRealSupervision(teacherId);
   const teacher = teacherDirectory.find((item) => item.userId === teacherId);
   if (!teacher)
     throw {

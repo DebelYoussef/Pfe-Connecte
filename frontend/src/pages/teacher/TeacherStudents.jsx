@@ -1,9 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  BookOpen,
   Check,
   ChevronRight,
-  FileText,
   Search,
   Users,
 } from "lucide-react";
@@ -15,14 +13,16 @@ import { listTeacherStudents } from "../../services.teacher";
 import "./teacherPages.css";
 
 const allStatuses = [
-  "En cours",
-  "Rapport à examiner",
-  "Modifications demandées",
-  "Validé",
+  "Encadrement accepté",
+  "Affecté par le responsable",
 ];
 
 function studentStatus(student) {
-  if (!student.latestReport) return "En cours";
+  if (!student.latestReport) {
+    return student.status === "ASSIGNED"
+      ? "Affecté par le responsable"
+      : "Encadrement accepté";
+  }
   if (student.latestReport.status === "CHANGES_REQUESTED")
     return "Modifications demandées";
   if (student.latestReport.status === "VALIDATED") return "Validé";
@@ -37,7 +37,9 @@ function StudentStatus({ status }) {
         ? "changes"
       : status === "Rapport à examiner"
         ? "review"
-        : "progress";
+        : ["Encadrement accepté", "Affecté par le responsable"].includes(status)
+          ? "progress"
+          : "validated";
   return (
     <span className={`ts-status ts-status-${kind}`}>
       <i />
@@ -99,6 +101,7 @@ export default function TeacherStudents() {
         student.subjectTitle,
         student.companyName,
       ]
+        .filter(Boolean)
         .join(" ")
         .toLocaleLowerCase("fr")
         .includes(term);
@@ -109,31 +112,21 @@ export default function TeacherStudents() {
     });
   }, [items, query, status]);
 
-  const reviewCount = items.filter(
-    (student) => student.latestReport && !student.latestReport.teacherDecision,
-  ).length;
-  const validatedCount = items.filter(
-    (student) => student.latestReport?.status === "VALIDATED",
-  ).length;
+  const acceptedCount = items.filter((student) => student.status === "ACCEPTED").length;
+  const assignedCount = items.filter((student) => student.status === "ASSIGNED").length;
   const stats = [
     { label: "Total", value: items.length, icon: Users, type: "teal" },
     {
-      label: "En cours",
-      value: items.filter((student) => !student.latestReport).length,
-      icon: BookOpen,
-      type: "gold",
-    },
-    {
-      label: "Rapports à examiner",
-      value: reviewCount,
-      icon: FileText,
-      type: "slate",
-    },
-    {
-      label: "Validés",
-      value: validatedCount,
+      label: "Demandes acceptées",
+      value: acceptedCount,
       icon: Check,
       type: "green",
+    },
+    {
+      label: "Affectés par le responsable",
+      value: assignedCount,
+      icon: Check,
+      type: "gold",
     },
   ];
 
@@ -171,7 +164,7 @@ export default function TeacherStudents() {
         <div className="ts-list-heading">
           <div>
             <span className="ts-eyebrow">VOTRE PORTEFEUILLE</span>
-            <h2>Liste des étudiants</h2>
+            <h3>Liste des étudiants</h3>
           </div>
           {!loading && !error && (
             <span className="ts-result-count">
@@ -228,34 +221,29 @@ export default function TeacherStudents() {
                   className="ts-card interactive"
                   key={student.studentId}
                   to={`/teacher/etudiants/${student.studentId}`}
-                  title={`Consulter le dossier de ${student.studentName}`}
+                  title={student.studentName ? `Consulter le dossier de ${student.studentName}` : "Consulter le dossier étudiant"}
                 >
                   <header className="ts-card-header">
                     <span className="ts-avatar">
                       {student.studentName
-                        .split(" ")
-                        .slice(-1)[0]
-                        .slice(-2)}
+                        ? student.studentName.split(" ").slice(-1)[0].slice(-2)
+                        : "ET"}
                     </span>
                     <div className="ts-student-name">
-                      <h3>{student.studentName}</h3>
-                      <span>{student.specialty}</span>
+                      {student.studentName && <h3>{student.studentName}</h3>}
+                      {student.specialty && <span>{student.specialty}</span>}
                     </div>
                     <StudentStatus status={label} />
                   </header>
-                  <div className="ts-card-subject">
-                    <span>Sujet PFE</span>
-                    <strong>{student.subjectTitle}</strong>
-                  </div>
+                  {student.subjectTitle && (
+                    <div className="ts-card-subject">
+                      <span>Sujet PFE</span>
+                      <strong>{student.subjectTitle}</strong>
+                    </div>
+                  )}
                   <footer className="ts-card-footer">
-                    <span>
-                      <small>Entreprise</small>
-                      <strong>{student.companyName}</strong>
-                    </span>
-                    <span>
-                      <small>Établissement</small>
-                      <strong>{student.etab}</strong>
-                    </span>
+                    {student.companyName && <span><small>Entreprise</small><strong>{student.companyName}</strong></span>}
+                    {student.etab && <span><small>Établissement</small><strong>{student.etab}</strong></span>}
                     <ChevronRight size={17} aria-hidden="true" />
                   </footer>
                 </Link>
