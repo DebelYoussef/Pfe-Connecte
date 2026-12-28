@@ -2633,7 +2633,7 @@ h2 {
   border-color: var(--danger);
   background: var(--danger-tint);
 }
-.supervision-card h2 {
+.supervision-card h3 {
   font:
     600 24px "Source Serif 4",
     Georgia,
@@ -3567,7 +3567,7 @@ h2 {
   gap: 12px;
   margin-bottom: 12px;
 }
-.teacher-dashboard-card h2 {
+.teacher-dashboard-card h3 {
   font: 600 22px/1.2 var(--serif);
 }
 .teacher-dashboard-card > header > a {
@@ -4321,7 +4321,7 @@ h2 {
   justify-content: space-between;
   gap: 12px;
 }
-.supervision-card-heading h2 {
+.supervision-card-heading h3 {
   margin: 0;
   font:
     600 24px "Source Serif 4",

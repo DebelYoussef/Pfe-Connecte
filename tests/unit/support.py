@@ -63,6 +63,7 @@ def stack(monkeypatch, tmp_path):
     monkeypatch.setenv("ALLOWED_ORIGIN", "*")
     monkeypatch.delenv("CV_BUCKET", raising=False)
     monkeypatch.delenv("RECOMMENDER_FUNCTION", raising=False)
+    monkeypatch.delenv("SNS_NOTIFICATION_TOPIC_ARN", raising=False)
     for logical in C.TABLES:
         monkeypatch.setenv(f"TABLE_{logical.upper()}", C.table_name(logical))
     with mock_aws():

@@ -1,11 +1,14 @@
 """infra/config.py, infra/deploy.py (tables, indexes, bucket CORS) and infra/seed.py against docs/schema.md."""
 import importlib
+import json
 import re
+
+from boto3.dynamodb.conditions import Key
 
 from support import C, ROOT, boto3, handler_module, read_item, stack, table_of  # noqa: F401
 
-SCHEMA = (ROOT / "docs" / "schema.md").read_text()
-HEADING = re.compile(r"^### 4\.(\d+) (\w+)\s*$", re.M)
+SCHEMA = (ROOT / "docs" / "schema.md").read_text(encoding="utf-8")
+HEADING = re.compile(r"^### 4\.(\d+(?:\.\d+)?) (\w+)\s*$", re.M)
 KEY_LINE = re.compile(r"\*\*Key:\*\* PK `([^`]+)` \((\w)[^)]*\)(?:, SK `([^`]+)` \((\w)[^)]*\))?")
 GSI_ROW = re.compile(r"^\|\s*`(\w+)`[^|]*\|\s*PK `(\w+)`(?: \(= `\w+`\))?(?:, SK `(\w+)`)?\s*\|", re.M)
 
@@ -51,6 +54,11 @@ def test_reports_have_the_four_indexes_and_conventions_project_include():
         assert "templateSnapshot" not in gsi["include"] and "values" not in gsi["include"]
     assert all(not g["include"] for name, spec in C.TABLES.items() if name != "Conventions"
                for g in spec["gsis"])
+    outbox = C.TABLES["NotificationOutbox"]
+    assert outbox["hash"] == ("eventId", "S")
+    assert [(g["name"], g["hash"][0], g["range"][0]) for g in outbox["gsis"]] == [
+        ("pendingByStatus", "status", "dispatchAt"),
+    ]
 
 
 def test_deploy_creates_every_index_with_the_documented_projection(stack):
@@ -75,6 +83,150 @@ def test_deploy_creates_every_index_with_the_documented_projection(stack):
 def test_documents_bucket_cors_allows_post_and_get(stack):
     rules = stack["s3"].get_bucket_cors(Bucket=stack["bucket"])["CORSRules"]
     assert {"POST", "GET"} <= set(rules[0]["AllowedMethods"])
+
+
+def test_lambda_env_configures_queue_without_enabling_sns(monkeypatch, stack):
+    deploy = stack["deploy"]
+    monkeypatch.setattr(deploy, "cognito_environment", lambda: {})
+    monkeypatch.setenv("SNS_NOTIFICATION_TOPIC_ARN", "arn:aws:sns:us-east-1:123:emails")
+    worker_env = deploy.lambda_env(
+        "domain_notification_worker", "https://sqs.us-east-1.amazonaws.com/123/queue"
+    )["Variables"]
+    assert "SNS_NOTIFICATION_TOPIC_ARN" not in worker_env
+    assert "SNS_EMAIL_SUBSCRIPTIONS_ISOLATED" not in worker_env
+    assert "SNS_NOTIFICATION_TOPIC_ARN" not in deploy.lambda_env(
+        "supervision", "https://sqs.us-east-1.amazonaws.com/123/queue"
+    )["Variables"]
+    dispatcher_env = deploy.lambda_env(
+        "notification_outbox_dispatcher",
+        "https://sqs.us-east-1.amazonaws.com/123/queue",
+    )["Variables"]
+    assert dispatcher_env["DOMAIN_NOTIFICATION_QUEUE_URL"].endswith("/queue")
+
+
+def test_deploy_creates_domain_notification_queue_and_dlq(stack):
+    deploy = stack["deploy"]
+    queue_url, queue_arn = deploy.ensure_domain_notification_queue()
+    assert deploy.ensure_domain_notification_queue() == (queue_url, queue_arn)
+    sqs = boto3.client("sqs")
+    queue_attrs = sqs.get_queue_attributes(
+        QueueUrl=queue_url,
+        AttributeNames=["QueueArn", "VisibilityTimeout", "RedrivePolicy"],
+    )["Attributes"]
+    assert queue_attrs["QueueArn"] == queue_arn
+    assert queue_attrs["VisibilityTimeout"] == "90"
+    redrive = json.loads(queue_attrs["RedrivePolicy"])
+    assert redrive["maxReceiveCount"] == 5
+    assert redrive["deadLetterTargetArn"].endswith(C.DOMAIN_NOTIFICATION_DLQ_NAME)
+
+
+def test_outbox_dispatcher_runs_on_a_minute_schedule():
+    assert C.SCHEDULED_LAMBDAS["notification_outbox_dispatcher"]["schedule"] == (
+        "rate(1 minute)")
+    assert C.SCHEDULED_LAMBDAS["notification_outbox_dispatcher"]["timeout"] == 30
+
+
+def test_deploy_creates_partial_batch_sqs_event_source_mapping(stack):
+    class FakeLambda:
+        def __init__(self):
+            self.created = []
+
+        def list_event_source_mappings(self, **kwargs):
+            assert kwargs["FunctionName"] == C.function_name("domain_notification_worker")
+            return {"EventSourceMappings": []}
+
+        def create_event_source_mapping(self, **kwargs):
+            self.created.append(kwargs)
+
+    lam = FakeLambda()
+    stack["deploy"].ensure_domain_notification_event_source(
+        lam, "arn:aws:sqs:us-east-1:123456789012:domain-notifications")
+
+    assert lam.created == [{
+        "FunctionName": C.function_name("domain_notification_worker"),
+        "EventSourceArn": "arn:aws:sqs:us-east-1:123456789012:domain-notifications",
+        "Enabled": True,
+        "BatchSize": 10,
+        "FunctionResponseTypes": ["ReportBatchItemFailures"],
+    }]
+
+
+def test_deploy_configures_sqs_and_worker_failure_alarms(stack, monkeypatch):
+    class FakeLogs:
+        def __init__(self):
+            self.created_groups = []
+            self.metric_filters = []
+
+        def create_log_group(self, **kwargs):
+            self.created_groups.append(kwargs)
+
+        def put_metric_filter(self, **kwargs):
+            self.metric_filters.append(kwargs)
+
+    class FakeCloudWatch:
+        def __init__(self):
+            self.alarms = []
+
+        def put_metric_alarm(self, **kwargs):
+            self.alarms.append(kwargs)
+
+    logs = FakeLogs()
+    cloudwatch = FakeCloudWatch()
+    monkeypatch.setattr(
+        stack["deploy"], "aws",
+        lambda service: {"logs": logs, "cloudwatch": cloudwatch}[service],
+    )
+
+    stack["deploy"].ensure_domain_notification_alarms()
+
+    assert {item["logGroupName"] for item in logs.created_groups} == {
+        "/aws/lambda/pfe-connect-domain_notification_worker",
+        "/aws/lambda/pfe-connect-notification_outbox_dispatcher",
+    }
+    assert logs.metric_filters[0]["filterPattern"] == (
+        '{ $.event = "domain_notification_failed" }')
+    assert {
+        item["filterPattern"] for item in logs.metric_filters
+    } == {
+        '{ $.event = "domain_notification_failed" }',
+        '{ $.event = "notification_outbox_dispatch_failed" }',
+    }
+    assert {
+        alarm["AlarmName"]: alarm
+        for alarm in cloudwatch.alarms
+    }.keys() == {
+        f"{C.DOMAIN_NOTIFICATION_ALARM_PREFIX}-queue-visible",
+        f"{C.DOMAIN_NOTIFICATION_ALARM_PREFIX}-dlq-visible",
+        f"{C.DOMAIN_NOTIFICATION_ALARM_PREFIX}-worker-failures",
+        f"{C.DOMAIN_NOTIFICATION_ALARM_PREFIX}-outbox-dispatch-failures",
+    }
+    assert all(not alarm["ActionsEnabled"] for alarm in cloudwatch.alarms)
+
+
+def test_interns_by_last_journal_queries_legacy_and_iso_values(stack):
+    users = table_of("users")
+    for user_id, value in (
+        ("prior", "2026-12-06T23:59:59Z"),
+        ("legacy", "2026-12-07"),
+        ("new-before", "2026-12-07T00:00:00Z"),
+        ("cutoff", "2026-12-07T12:00:00Z"),
+        ("new-after", "2026-12-07T12:00:01Z"),
+    ):
+        users.put_item(Item={
+            "userId": user_id, "stageEtab": "ETAB1", "lastJournal": value,
+            "role": "ETU", "email": f"{user_id}@pfe.test",
+        })
+
+    result = users.query(
+        IndexName="internsByLastJournal",
+        KeyConditionExpression=Key("stageEtab").eq("ETAB1")
+        & Key("lastJournal").lt("2026-12-07T12:00:00Z"),
+        ProjectionExpression="userId,lastJournal",
+    )
+
+    assert {item["userId"] for item in result["Items"]} == {
+        "prior", "legacy", "new-before",
+    }
 
 
 # ---------------------------------------------------------------------- seed

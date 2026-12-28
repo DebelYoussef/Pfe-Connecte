@@ -14,7 +14,7 @@ import {
 import { mapConventionError } from "../../lib/conventionErrors";
 import {
   getDeadlineSettings,
-  getWithoutSupervisorCount,
+  getSupervisionSummary,
   listConventions,
   RESPONSABLE_DATA_CHANGED_EVENT,
 } from "../../services.responsable";
@@ -29,7 +29,7 @@ function formatDate(value) {
 export default function ResponsableHome() {
   const user = getUser() || {};
   const [items, setItems] = useState([]);
-  const [supervisionItems, setSupervisionItems] = useState([]);
+  const [withoutSupervisorCount, setWithoutSupervisorCount] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [deadline, setDeadline] = useState(null);
@@ -42,8 +42,7 @@ export default function ResponsableHome() {
     const [conventionsResult, deadlineResult, supervisionResult] = await Promise.allSettled([
       fetchAllResponsibleConventions(listConventions),
       getDeadlineSettings(),
-      // NEEDS BACKEND: the supervision-dependent list intentionally stays on the mock path.
-      fetchAllResponsibleConventions(listConventions, { withoutSupervisor: true }),
+      getSupervisionSummary(),
     ]);
     const errors = [];
     if (conventionsResult.status === "fulfilled") {
@@ -58,7 +57,7 @@ export default function ResponsableHome() {
       errors.push(deadlineResult.reason);
     }
     if (supervisionResult.status === "fulfilled") {
-      setSupervisionItems(supervisionResult.value);
+      setWithoutSupervisorCount(supervisionResult.value.withoutSupervisorCount);
     } else {
       errors.push(supervisionResult.reason);
     }
@@ -93,8 +92,6 @@ export default function ResponsableHome() {
       item.state === "SIGNED_COMPANY" &&
       item.currentActorId === `RESP#${item.etab}`,
   );
-  // NEEDS BACKEND: student/supervisor assignments remain mock-backed.
-  const withoutSupervisorCount = getWithoutSupervisorCount(supervisionItems);
   const blockedCount = conventionCounts.blocked;
   const draftCount = conventionCounts.toCorrect;
   const attentionCards = [

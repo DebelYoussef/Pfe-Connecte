@@ -37,6 +37,12 @@ import {
   markNotificationRead as markRealNotificationRead,
   markAllRead as markAllRealNotificationsRead,
 } from "./services.notifications";
+import {
+  REAL as SUPERVISION_REAL,
+  assignSupervisor as assignRealSupervisor,
+  listTeachers as listRealTeachers,
+} from "./services.supervision";
+import { fetchAllResponsibleConventions } from "./lib/responsableConventionSummary";
 
 export const REAL = {
   me: true,
@@ -44,8 +50,8 @@ export const REAL = {
   templates: CONVENTION_REAL.templates,
   deadline: CONVENTION_REAL.deadline,
   pdf: CONVENTION_REAL.pdf,
-  teachers: false,
-  supervision: false,
+  teachers: SUPERVISION_REAL.teachers,
+  supervision: SUPERVISION_REAL.supervision,
   notifications: NOTIFICATIONS_REAL.notifications,
 };
 
@@ -172,8 +178,8 @@ export async function updateMe(partial) {
 }
 
 export async function listConventions({ withoutSupervisor = false, limit = 100, cursor } = {}) {
-  if (REAL.conventions && !withoutSupervisor) {
-    return listRealConventions({ limit, cursor });
+  if (REAL.conventions) {
+    return listRealConventions({ withoutSupervisor, limit, cursor });
   }
   // NEEDS BACKEND: supervision pages still use their shared local mock records.
   let items = await listStoredConventions();
@@ -191,6 +197,18 @@ export async function listConventions({ withoutSupervisor = false, limit = 100, 
     items: page,
     nextCursor: nextIndex < items.length ? String(nextIndex) : undefined,
   });
+}
+
+export async function getSupervisionSummary({ limit = 5, cursor } = {}) {
+  // NEEDS BACKEND: RESP can query only the approved queue, not all assigned supervisions.
+  const [page, allWithoutSupervisor] = await Promise.all([
+    listConventions({ withoutSupervisor: true, limit, cursor }),
+    fetchAllResponsibleConventions(listConventions, { withoutSupervisor: true }),
+  ]);
+  return {
+    ...page,
+    withoutSupervisorCount: allWithoutSupervisor.length,
+  };
 }
 
 export async function getConvention(conventionId) {
@@ -386,6 +404,7 @@ const teachers = [
 ];
 
 export async function listTeachers({ expertise, limit = 100, cursor } = {}) {
+  if (REAL.supervision) return listRealTeachers({ expertise, limit, cursor });
   let items = teachers.filter((teacher) => teacher.etab === institution());
   if (expertise) {
     items = items.filter((teacher) =>
@@ -405,6 +424,11 @@ export async function listTeachers({ expertise, limit = 100, cursor } = {}) {
 }
 
 export async function assignSupervisor(studentId, teacherId) {
+  if (REAL.supervision) {
+    const assigned = await assignRealSupervisor(studentId, teacherId);
+    window.dispatchEvent(new Event(RESPONSABLE_DATA_CHANGED_EVENT));
+    return assigned;
+  }
   const convention = (await listStoredConventions()).find(
     (item) => item.studentId === studentId,
   );

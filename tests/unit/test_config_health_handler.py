@@ -84,9 +84,10 @@ def make_function(deploy):
         zf.writestr("handler.py", "def handler(e, c):\n    return {}\n")
     iam = boto3.client("iam", region_name="us-east-1")
     role = iam.create_role(RoleName="LabRole", AssumeRolePolicyDocument="{}")["Role"]["Arn"]
-    boto3.client("lambda", region_name="us-east-1").create_function(
-        FunctionName="pfe-connect-config_health", Runtime="python3.12", Role=role,
-        Handler="handler.handler", Code={"ZipFile": buf.getvalue()})
+    for function in ("config_health", "notification_outbox_dispatcher"):
+        boto3.client("lambda", region_name="us-east-1").create_function(
+            FunctionName=f"pfe-connect-{function}", Runtime="python3.12", Role=role,
+            Handler="handler.handler", Code={"ZipFile": buf.getvalue()})
 
 
 def test_ensure_schedule_is_idempotent(deploy_mod, capsys):
@@ -95,8 +96,12 @@ def test_ensure_schedule_is_idempotent(deploy_mod, capsys):
     deploy_mod.ensure_schedule()
     events = boto3.client("events", region_name="us-east-1")
     rules = events.list_rules()["Rules"]
-    assert [(r["Name"], r["ScheduleExpression"], r["State"]) for r in rules] == [
-        ("pfe-connect-config-health-daily", "rate(1 day)", "ENABLED")]
+    assert {
+        (r["Name"], r["ScheduleExpression"], r["State"]) for r in rules
+    } == {
+        ("pfe-connect-config-health-daily", "rate(1 day)", "ENABLED"),
+        ("pfe-connect-notification-outbox-dispatch", "rate(1 minute)", "ENABLED"),
+    }
     targets = events.list_targets_by_rule(Rule="pfe-connect-config-health-daily")["Targets"]
     assert len(targets) == 1 and targets[0]["Arn"].endswith(":function:pfe-connect-config_health")
     policy = json.loads(boto3.client("lambda", region_name="us-east-1").get_policy(

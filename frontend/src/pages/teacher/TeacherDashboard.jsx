@@ -14,7 +14,6 @@ import { getUser } from "../../auth";
 import ConfirmDialog from "../../components/ui/ConfirmDialog";
 import EmptyState from "../../components/ui/EmptyState";
 import Skeleton from "../../components/ui/Skeleton";
-import StatusBadge from "../../components/ui/StatusBadge";
 import Toast from "../../components/ui/Toast";
 import { useNotifications } from "../../context/NotificationsContext";
 import {
@@ -76,11 +75,9 @@ function ZoneSkeleton({ lines = 3 }) {
 }
 
 function studentStatus(student) {
-  if (!student.latestReport) return "En cours";
-  if (student.latestReport.status === "CHANGES_REQUESTED")
-    return "Modifications demandées";
-  if (student.latestReport.status === "VALIDATED") return "Validé";
-  return "Rapport à examiner";
+  return student.status === "ASSIGNED"
+    ? "Affecté par le responsable"
+    : "Encadrement accepté";
 }
 
 function formatDate(value) {
@@ -108,19 +105,6 @@ export default function TeacherDashboard() {
   const requests = supervisions.items.filter(
     (item) => item.status === "REQUESTED",
   );
-  const latestReports = students.items
-    .map((student) => student.latestReport)
-    .filter(Boolean)
-    .sort((left, right) =>
-      right.submittedAt.localeCompare(left.submittedAt),
-    );
-  const reportsToReview = latestReports.filter(
-    (report) => !report.teacherDecision,
-  );
-  const validatedReports = latestReports.filter(
-    (report) => report.status === "VALIDATED",
-  );
-
   async function confirmSupervisionResponse() {
     if (!confirmation) return;
     setBusy(true);
@@ -166,19 +150,19 @@ export default function TeacherDashboard() {
     },
     {
       label: "Rapports à examiner",
-      value: reportsToReview.length,
+      value: "—",
       icon: FileText,
       to: "/teacher/rapports",
-      loading: students.loading,
-      error: students.error,
+      loading: false,
+      error: null,
     },
     {
       label: "Rapports validés",
-      value: validatedReports.length,
+      value: "—",
       icon: Check,
       to: "/teacher/rapports",
-      loading: students.loading,
-      error: students.error,
+      loading: false,
+      error: null,
     },
   ];
 
@@ -234,7 +218,7 @@ export default function TeacherDashboard() {
             <header>
               <div>
                 <p className="eyebrow">VOTRE PORTEFEUILLE</p>
-                <h2>Mes étudiants</h2>
+                <h3>Mes étudiants</h3>
               </div>
               <Link to="/teacher/etudiants">
                 Voir tous <ChevronRight size={15} />
@@ -253,8 +237,8 @@ export default function TeacherDashboard() {
                       to={`/teacher/etudiants/${student.studentId}`}
                     >
                       <span>
-                        <strong>{student.studentName}</strong>
-                        <small>{student.subjectTitle}</small>
+                        {student.studentName && <strong>{student.studentName}</strong>}
+                        {student.subjectTitle && <small>{student.subjectTitle}</small>}
                       </span>
                       <span className="teacher-dashboard-row-end">
                         {studentStatus(student)}
@@ -276,7 +260,7 @@ export default function TeacherDashboard() {
             <header>
               <div>
                 <p className="eyebrow">À DÉCIDER</p>
-                <h2>Demandes d’encadrement</h2>
+                <h3>Demandes d’encadrement</h3>
               </div>
               <Link to="/teacher/demandes">
                 Voir toutes <ChevronRight size={15} />
@@ -294,14 +278,14 @@ export default function TeacherDashboard() {
                 {requests.slice(0, 4).map((request) => (
                   <li key={request.studentId}>
                     <span className="teacher-request-preview">
-                      <strong>{request.studentName}</strong>
-                      <small>{request.subjectTitle}</small>
-                      <small>Reçue le {formatDate(request.requestedAt)}</small>
+                      {request.studentName && <strong>{request.studentName}</strong>}
+                      {request.subjectTitle && <small>{request.subjectTitle}</small>}
+                      {request.requestedAt && <small>Reçue le {formatDate(request.requestedAt)}</small>}
                     </span>
                     <span className="teacher-request-preview-actions">
                       <button
                         type="button"
-                        aria-label={`Accepter la demande de ${request.studentName}`}
+                        aria-label={`Accepter la demande de ${request.studentName || "l’étudiant"}`}
                         onClick={() =>
                           setConfirmation({
                             studentId: request.studentId,
@@ -315,7 +299,7 @@ export default function TeacherDashboard() {
                       </button>
                       <button
                         type="button"
-                        aria-label={`Refuser la demande de ${request.studentName}`}
+                        aria-label={`Refuser la demande de ${request.studentName || "l’étudiant"}`}
                         onClick={() =>
                           setConfirmation({
                             studentId: request.studentId,
@@ -354,42 +338,15 @@ export default function TeacherDashboard() {
             <header>
               <div>
                 <p className="eyebrow">DOCUMENTS</p>
-                <h2>Rapports PFE</h2>
+                <h3>Rapports PFE</h3>
               </div>
               <Link to="/teacher/rapports">
                 Voir tous <ChevronRight size={15} />
               </Link>
             </header>
-            {students.error ? (
-              <ZoneError error={students.error} onRetry={students.reload} />
-            ) : students.loading ? (
-              <ZoneSkeleton />
-            ) : latestReports.length ? (
-              <ul>
-                {latestReports.slice(0, 4).map((report) => (
-                  <li key={`${report.studentId}-${report.version}`}>
-                    <Link
-                      className="teacher-dashboard-row-link"
-                      to={`/teacher/etudiants/${report.studentId}`}
-                    >
-                      <span>
-                        <strong>{report.studentName}</strong>
-                        <small>{report.reportTitle}</small>
-                      </span>
-                      <span className="teacher-dashboard-row-end">
-                        <StatusBadge status={report.status} />
-                        <ArrowRight size={15} />
-                      </span>
-                    </Link>
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <EmptyState
-                title="Aucun rapport soumis"
-                message="Les rapports de vos étudiants apparaîtront ici."
-              />
-            )}
+            <p className="px-5 py-4 text-sm text-[var(--muted)]" role="status">
+              Le service des rapports n'est pas encore disponible.
+            </p>
           </section>
         </div>
 
@@ -398,7 +355,7 @@ export default function TeacherDashboard() {
             <header>
               <div>
                 <p className="eyebrow">SUIVI</p>
-                <h2>À traiter</h2>
+                <h3>À traiter</h3>
               </div>
             </header>
             {supervisions.error || students.error ? (
@@ -424,7 +381,7 @@ export default function TeacherDashboard() {
                 <li>
                   <Link to="/teacher/rapports">
                     <span><FileText size={17} />Rapports à examiner</span>
-                    <strong>{reportsToReview.length}</strong>
+                    <strong>—</strong>
                   </Link>
                 </li>
                 <li>
@@ -441,7 +398,7 @@ export default function TeacherDashboard() {
             <header>
               <div>
                 <p className="eyebrow">ACTIVITÉ RÉCENTE</p>
-                <h2>Dernières notifications</h2>
+                <h3>Dernières notifications</h3>
               </div>
               <Link to="/teacher/notifications" aria-label="Toutes les notifications">
                 Voir tout <ChevronRight size={15} />
@@ -481,7 +438,9 @@ export default function TeacherDashboard() {
             ? "Accepter cette demande ?"
             : "Refuser cette demande ?"
         }
-        body={`Confirmez votre réponse à la demande de ${confirmation?.studentName || ""}.`}
+        body={confirmation?.studentName
+          ? `Confirmez votre réponse à la demande de ${confirmation.studentName}.`
+          : "Confirmez votre réponse à cette demande."}
         confirmLabel={
           confirmation?.decision === "ACCEPTED" ? "Accepter" : "Refuser"
         }

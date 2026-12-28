@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
-import { getMyConvention, getMySupervision } from "../services";
-// NEEDS BACKEND: la supervision reste dans le chemin mock jusqu’à son branchement API.
+import { getMyConvention } from "../services";
+import { getMySupervision } from "../services.supervision";
+
 export default function useInternshipStatus() {
   const [state, setState] = useState({
     loading: true,

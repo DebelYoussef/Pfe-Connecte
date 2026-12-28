@@ -12,12 +12,17 @@ import {
   markNotificationRead as markRealNotificationRead,
   markAllRead as markAllRealNotificationsRead,
 } from "./services.notifications";
+import {
+  REAL as SUPERVISION_REAL,
+  listSupervisionRequests,
+  respondToSupervision as respondToRealSupervision,
+} from "./services.supervision";
 
 export const REAL = {
   me: true,
   expertise: true,
-  supervisions: false,
-  journals: false,
+  supervisions: SUPERVISION_REAL.supervision,
+  journals: true,
   reports: false,
   reportPdf: false,
   notifications: NOTIFICATIONS_REAL.notifications,
@@ -577,11 +582,51 @@ export function subscribeToTeacherData(listener) {
   return () => listeners.delete(listener);
 }
 
-export function getRequestedSupervisionCount() {
+async function fetchSupervisionsByStatus(status) {
+  const items = [];
+  let cursor;
+  do {
+    const page = await listSupervisionRequests({
+      status,
+      limit: 100,
+      cursor,
+    });
+    items.push(...page.items);
+    cursor = page.nextCursor || null;
+  } while (cursor);
+  return items;
+}
+
+// NEEDS BACKEND (reports): no reports Lambda is deployed; do not use report fixtures.
+function reportsUnavailable() {
+  return Object.assign(
+    new Error("Le service des rapports n'est pas encore disponible."),
+    { status: 501, code: "NEEDS_BACKEND" },
+  );
+}
+
+export async function getRequestedSupervisionCount() {
+  if (REAL.supervisions) {
+    return (await fetchSupervisionsByStatus("REQUESTED")).length;
+  }
   return store.supervisions.filter((item) => item.status === "REQUESTED").length;
 }
 
 export async function listMySupervisions({ status, limit, cursor } = {}) {
+  if (REAL.supervisions) {
+    if (status) return listSupervisionRequests({ status, limit, cursor });
+    const statuses = ["REQUESTED", "ACCEPTED", "ASSIGNED", "DECLINED"];
+    const pages = await Promise.all(
+      statuses.map(fetchSupervisionsByStatus),
+    );
+    return {
+      items: pages.flat().sort(
+        (left, right) =>
+          (right.requestedAt || "").localeCompare(left.requestedAt || ""),
+      ),
+      nextCursor: null,
+    };
+  }
   const filtered = store.supervisions
     .filter((item) => !status || item.status === status)
     .sort((left, right) => right.requestedAt.localeCompare(left.requestedAt));
@@ -596,6 +641,11 @@ export async function listMySupervisions({ status, limit, cursor } = {}) {
 }
 
 export async function respondToSupervision(studentId, decision) {
+  if (REAL.supervisions) {
+    const updated = await respondToRealSupervision(studentId, decision);
+    window.dispatchEvent(new Event("pfe:teacher-data-changed"));
+    return updated;
+  }
   if (!["ACCEPTED", "DECLINED"].includes(decision)) {
     throw Object.assign(new Error("Décision de supervision invalide."), {
       status: 400,
@@ -617,6 +667,20 @@ export async function respondToSupervision(studentId, decision) {
 }
 
 export async function listStudentJournals(studentId) {
+  if (REAL.journals) {
+    const items = [];
+    let cursor;
+    do {
+      const query = new URLSearchParams({ limit: "100" });
+      if (cursor) query.set("cursor", cursor);
+      const page = await api(
+        `/v1/students/${encodeURIComponent(studentId)}/journals?${query}`,
+      );
+      items.push(...page.items);
+      cursor = page.nextCursor || null;
+    } while (cursor);
+    return { items, nextCursor: null };
+  }
   const supervision = store.supervisions.find(
     (item) =>
       item.studentId === studentId &&
@@ -631,159 +695,43 @@ export async function listStudentJournals(studentId) {
   return wait({ items, nextCursor: null });
 }
 
-// NOT IN API YET: The teacher API exposes only the reports pending for review.
 export async function listStudentReports(studentId) {
-  const supervision = store.supervisions.find(
-    (item) =>
-      item.studentId === studentId &&
-      ["ACCEPTED", "ASSIGNED"].includes(item.status),
-  );
-  if (!supervision) throw forbiddenStudent();
-  const items = [...(store.reportsByStudent[studentId] || [])]
-    .sort((left, right) => right.version - left.version)
-    .map((item) => ({
-      ...item,
-      teacherId: currentTeacherId(),
-    }));
-  return wait({ items, nextCursor: null });
+  void studentId;
+  throw reportsUnavailable();
 }
 
 export async function listTeacherStudents() {
+  if (REAL.supervisions) {
+    const [accepted, assigned] = await Promise.all([
+      fetchSupervisionsByStatus("ACCEPTED"),
+      fetchSupervisionsByStatus("ASSIGNED"),
+    ]);
+    return [...accepted, ...assigned]
+      .sort((left, right) =>
+        (left.studentName || "").localeCompare(right.studentName || "", "fr"),
+      );
+  }
   const { items: supervisions } = await listMySupervisions();
   const supervised = supervisions.filter((item) =>
     ["ACCEPTED", "ASSIGNED"].includes(item.status),
   );
-  return Promise.all(
-    supervised.map(async (supervision) => {
-      const { items: reports } = await listStudentReports(supervision.studentId);
-      return {
-        ...supervision,
-        latestReport: reports[0] || null,
-      };
-    }),
-  );
+  return supervised;
 }
 
 export async function listLatestTeacherReports() {
-  const studentsWithReports = await listTeacherStudents();
-  return {
-    items: studentsWithReports
-      .filter((student) => student.latestReport)
-      .map((student) => student.latestReport),
-    nextCursor: null,
-  };
+  throw reportsUnavailable();
 }
 
-export async function reviewReport(studentId, version, { decision, comment = "" }) {
-  if (!["APPROVED", "CHANGES_REQUESTED"].includes(decision)) {
-    throw Object.assign(new Error("Décision de rapport invalide."), {
-      status: 400,
-    });
-  }
-  if (
-    decision === "CHANGES_REQUESTED" &&
-    (!comment.trim() || comment.length > 2000)
-  ) {
-    throw Object.assign(
-      new Error("Un commentaire de 1 à 2000 caractères est requis."),
-      { status: 400 },
-    );
-  }
-
-  const supervision = store.supervisions.find(
-    (item) =>
-      item.studentId === studentId &&
-      ["ACCEPTED", "ASSIGNED"].includes(item.status),
-  );
-  if (!supervision) throw forbiddenStudent();
-  const latest = latestReportFor(studentId);
-  if (!latest || latest.version !== Number(version) || latest.teacherDecision) {
-    throw Object.assign(
-      new Error("Cette version n’est plus en attente de votre décision."),
-      { status: 409 },
-    );
-  }
-
-  latest.teacherDecision = decision;
-  latest.teacherComment = decision === "CHANGES_REQUESTED" ? comment.trim() : "";
-  latest.status =
-    latest.companyDecision === "CHANGES_REQUESTED" ||
-    latest.teacherDecision === "CHANGES_REQUESTED"
-      ? "CHANGES_REQUESTED"
-      : latest.companyDecision === "APPROVED" &&
-          latest.teacherDecision === "APPROVED"
-        ? "VALIDATED"
-        : "UNDER_REVIEW";
-  notifyStoreChanged();
-  return wait({ ...latest, teacherId: currentTeacherId() });
+export async function reviewReport() {
+  throw reportsUnavailable();
 }
 
-export async function reviewReportAsCompany(
-  studentId,
-  version,
-  { decision = "APPROVED", comment = "" } = {},
-) {
-  if (!["APPROVED", "CHANGES_REQUESTED"].includes(decision)) {
-    throw Object.assign(new Error("Décision de rapport invalide."), {
-      status: 400,
-    });
-  }
-  if (
-    decision === "CHANGES_REQUESTED" &&
-    (!comment.trim() || comment.length > 2000)
-  ) {
-    throw Object.assign(
-      new Error("Un commentaire de 1 à 2000 caractères est requis."),
-      { status: 400 },
-    );
-  }
-
-  const latest = latestReportFor(studentId);
-  if (
-    !latest ||
-    latest.version !== Number(version) ||
-    latest.companyDecision
-  ) {
-    throw Object.assign(
-      new Error("Cette version n’est plus en attente de l’avis de l’entreprise."),
-      { status: 409 },
-    );
-  }
-
-  latest.companyDecision = decision;
-  latest.companyComment =
-    decision === "CHANGES_REQUESTED" ? comment.trim() : "";
-  latest.status =
-    latest.companyDecision === "CHANGES_REQUESTED" ||
-    latest.teacherDecision === "CHANGES_REQUESTED"
-      ? "CHANGES_REQUESTED"
-      : latest.companyDecision === "APPROVED" &&
-          latest.teacherDecision === "APPROVED"
-        ? "VALIDATED"
-        : "UNDER_REVIEW";
-  notifyStoreChanged();
-  return wait({ ...latest, teacherId: currentTeacherId() });
+export async function reviewReportAsCompany() {
+  throw reportsUnavailable();
 }
 
-export async function getReportPdfUrl(studentId, version) {
-  const supervision = store.supervisions.find(
-    (item) =>
-      item.studentId === studentId &&
-      ["ACCEPTED", "ASSIGNED"].includes(item.status),
-  );
-  if (!supervision) throw forbiddenStudent();
-  const report = (store.reportsByStudent[studentId] || []).find(
-    (item) => item.version === Number(version),
-  );
-  if (!report) {
-    throw Object.assign(new Error("Cette version de rapport est introuvable."), {
-      status: 404,
-    });
-  }
-  return wait({
-    url: mockPdfDataUrl(Number(version)),
-    expiresIn: 300,
-  });
+export async function getReportPdfUrl() {
+  throw reportsUnavailable();
 }
 
 export async function listTeacherNotifications({ limit = 20, cursor } = {}) {

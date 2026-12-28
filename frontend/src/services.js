@@ -39,6 +39,12 @@ import {
   markNotificationRead as markRealNotificationRead,
   markAllRead as markAllRealNotificationsRead,
 } from "./services.notifications";
+import {
+  REAL as SUPERVISION_REAL,
+  getMySupervision as getRealMySupervision,
+  listTeachers as listRealTeachers,
+  requestSupervision as requestRealSupervision,
+} from "./services.supervision";
 
 // REAL/MOCK SWITCH. true = real API (src/api.js), false = the previous mock, per group.
 // Flip one group back to false if something breaks. Edit it here: the mock state below is built
@@ -52,10 +58,22 @@ const REAL = {
   deadline: CONVENTION_REAL.deadline,
   pdf: CONVENTION_REAL.pdf,
   notifications: NOTIFICATIONS_REAL.notifications,
-  teachers: true,
+  teachers: SUPERVISION_REAL.teachers,
+  supervision: SUPERVISION_REAL.supervision,
+  reports: false,
 };
 export { REAL };
 export const MOCK_SCENARIO = "supervised";
+export const STUDENT_RECOMMENDATIONS_REFRESHED_EVENT =
+  "pfe:student-recommendations-refreshed";
+
+function dispatchStudentRecommendationsRefreshed(detail) {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(
+      new CustomEvent(STUDENT_RECOMMENDATIONS_REFRESHED_EVENT, { detail }),
+    );
+  }
+}
 // NOT IN API YET: workMode on applications (the mock copies it from the offer).
 const baseApplication = {
   studentId: "stu-1",
@@ -75,7 +93,6 @@ const scenarios = {
     convention: null,
     supervision: null,
     journals: [],
-    report: null,
   },
   applying: {
     activeCount: 2,
@@ -83,7 +100,6 @@ const scenarios = {
     convention: null,
     supervision: null,
     journals: [],
-    report: null,
   },
   accepted: {
     activeCount: 2,
@@ -91,7 +107,6 @@ const scenarios = {
     convention: null,
     supervision: null,
     journals: [],
-    report: null,
   },
   signing: {
     activeCount: 1,
@@ -99,7 +114,6 @@ const scenarios = {
     convention: null,
     supervision: null,
     journals: [],
-    report: null,
   },
   draft: {
     activeCount: 1,
@@ -107,7 +121,6 @@ const scenarios = {
     convention: null,
     supervision: null,
     journals: [],
-    report: null,
   },
   approved: {
     activeCount: 1,
@@ -115,7 +128,6 @@ const scenarios = {
     convention: null,
     supervision: null,
     journals: [],
-    report: null,
   },
   supervised: {
     activeCount: 1,
@@ -133,22 +145,16 @@ const scenarios = {
       requestedAt: "2026-11-08",
     },
     journals: [],
-    report: null,
   },
 };
 scenarios.modified = {
   ...scenarios.supervised,
   convention: null,
 };
-// Added: the Rapport page needs a state with a report already submitted.
-scenarios.reportReview = {
-  ...scenarios.supervised,
-  report: { version: 1, status: "UNDER_REVIEW" },
-};
 const wait = (data) =>
   new Promise((resolve) => setTimeout(() => resolve(data), 260));
 // While real applications are on, the student has no internship: every remaining mock (convention,
-// supervision, journals, reports, notifications) starts from the "new" scenario so the Convention,
+// supervision, journals and notifications) starts from the "new" scenario so the Convention,
 // Encadrant, Journal and Rapport pages show their locked state. With REAL.applications = false,
 // MOCK_SCENARIO works exactly as before.
 const SCENARIO = REAL.applications ? "new" : MOCK_SCENARIO;
@@ -396,6 +402,7 @@ export async function getConventionPdfUrl(id) {
   });
 }
 export async function getMySupervision() {
+  if (REAL.supervision) return getRealMySupervision();
   return wait(mockSupervision);
 }
 const teacherDirectory = [
@@ -436,15 +443,7 @@ const teacherDirectory = [
   },
 ];
 export async function listTeachers({ etab, expertise, limit = 20, cursor } = {}) {
-  if (REAL.teachers) {
-    const query = new URLSearchParams();
-    if (expertise) query.set("expertise", expertise);
-    if (cursor) query.set("cursor", cursor);
-    query.set("limit", String(limit));
-    const suffix = query.toString();
-    return api(`/v1/teachers${suffix ? `?${suffix}` : ""}`);
-  }
-  // NEEDS BACKEND (supervision): local directory data is only the disabled REAL.teachers fallback.
+  if (REAL.teachers) return listRealTeachers({ expertise, limit, cursor });
   const matches = teacherDirectory.filter(
     (teacher) => !etab || teacher.etab === etab,
   );
@@ -456,6 +455,7 @@ export async function listTeachers({ etab, expertise, limit = 20, cursor } = {})
   });
 }
 export async function requestSupervision(teacherId) {
+  if (REAL.supervision) return requestRealSupervision(teacherId);
   const teacher = teacherDirectory.find((item) => item.userId === teacherId);
   if (!teacher)
     throw {
@@ -478,25 +478,6 @@ export async function requestSupervision(teacherId) {
   return wait(mockSupervision);
 }
 let mockJournals = current().journals || [];
-let mockReports = current().report
-  ? [
-      {
-        studentId: "stu-1",
-        version: current().report.version || 1,
-        sha256: "a82f7e9d20c14b77f1a",
-        status: current().report.status,
-        companyId: "co-1",
-        teacherId: "teacher-1",
-        companyName: "Atelier Digital",
-        teacherName: "Nadia Mansour",
-        companyDecision: null,
-        teacherDecision: null,
-        companyComment: "",
-        teacherComment: "",
-        submittedAt: "2026-11-08",
-      },
-    ]
-  : [];
 export async function listMyJournals() {
   const user = getUser() || {};
   const studentId = canonicalStudentId(user.userId, user.email);
@@ -518,58 +499,29 @@ export async function getInternshipPeriod() {
   );
   return wait({ startDate: start.toISOString().slice(0, 10), endDate: null });
 }
+// NEEDS BACKEND (reports): no reports Lambda is deployed; report operations must not use local fixtures.
+function reportsUnavailable() {
+  return {
+    status: 501,
+    code: "NEEDS_BACKEND",
+    message: "Le service des rapports n'est pas encore disponible.",
+    details: {},
+  };
+}
 export async function listMyReports() {
-  return wait({ items: mockReports, nextCursor: null });
+  throw reportsUnavailable();
 }
 export async function getMyReport() {
-  return wait(mockReports[0] || null);
+  throw reportsUnavailable();
 }
 export async function createReportUploadUrl() {
-  if (
-    !mockSupervision ||
-    !["ACCEPTED", "ASSIGNED"].includes(mockSupervision.status)
-  )
-    throw {
-      status: 409,
-      code: "CONFLICT",
-      message: "Un encadrant est requis",
-      details: {},
-    };
-  return wait({
-    url: "/mock-upload",
-    fields: {},
-    key: "reports/report.pdf",
-    expiresIn: 300,
-  });
+  throw reportsUnavailable();
 }
-// Uploaded report files by version (the mock returns the real file in getReportPdfUrl).
-const mockReportBlobs = {};
-export async function getReportPdfUrl(version) {
-  const blob = mockReportBlobs[version];
-  return wait({
-    url: blob ? URL.createObjectURL(blob) : `#report-version-${version}`,
-    expiresIn: 300,
-  });
+export async function getReportPdfUrl() {
+  throw reportsUnavailable();
 }
 export async function submitMockReport() {
-  const version = mockReports.length + 1;
-  const item = {
-    studentId: "stu-1",
-    version,
-    sha256: "b91c5c4ae81d2f11",
-    status: "UNDER_REVIEW",
-    companyId: "co-1",
-    teacherId: "teacher-1",
-    companyName: "Atelier Digital",
-    teacherName: "Nadia Mansour",
-    companyDecision: null,
-    teacherDecision: null,
-    companyComment: "",
-    teacherComment: "",
-    submittedAt: new Date().toISOString(),
-  };
-  mockReports = [item, ...mockReports];
-  return wait(item);
+  throw reportsUnavailable();
 }
 const allMockNotifications = [
   {
@@ -763,6 +715,7 @@ export async function uploadToPresignedPost(
   onProgress = () => {},
 ) {
   const { url, fields = {}, key = "" } = presigned;
+  if (key.startsWith("reports/")) throw reportsUnavailable();
   if (url.startsWith("/mock")) return mockUpload(key, file, onProgress);
   return new Promise((resolve, reject) => {
     const form = new FormData();
@@ -795,12 +748,6 @@ export async function uploadToPresignedPost(
     xhr.send(form);
   });
 }
-async function sha256Hex(file) {
-  const digest = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
-  return [...new Uint8Array(digest)]
-    .map((value) => value.toString(16).padStart(2, "0"))
-    .join("");
-}
 function mockUpload(key, file, onProgress) {
   return new Promise((resolve) => {
     let progress = 0;
@@ -821,32 +768,6 @@ function mockUpload(key, file, onProgress) {
       if (key.startsWith("avatar/")) {
         // NOT IN API YET: avatarUrl.
         patchProfileExtras({ avatarUrl: URL.createObjectURL(file) });
-      }
-      if (key.startsWith("reports/")) {
-        // Simulates the S3 event that registers the new version a few seconds later.
-        setTimeout(async () => {
-          const version =
-            Math.max(0, ...mockReports.map((item) => item.version)) + 1;
-          mockReportBlobs[version] = file;
-          mockReports = [
-            {
-              studentId: "stu-1",
-              version,
-              sha256: await sha256Hex(file),
-              status: "UNDER_REVIEW",
-              companyId: mockConvention?.companyId || "co-1",
-              teacherId: mockSupervision?.teacherId || "teacher-1",
-              companyName: mockConvention?.companyName || "Atelier Digital",
-              teacherName: mockSupervision?.teacherName || "Nadia Mansour",
-              companyDecision: null,
-              teacherDecision: null,
-              companyComment: "",
-              teacherComment: "",
-              submittedAt: new Date().toISOString(),
-            },
-            ...mockReports,
-          ];
-        }, 4000);
       }
       resolve({ key });
     }, 140);
@@ -1171,6 +1092,19 @@ export async function listMyRecommendations(params) {
   return REAL.recommendations
     ? realListMyRecommendations(params)
     : mockListMyRecommendations();
+}
+
+export async function refreshStudentRecommendations() {
+  if (!REAL.me || !REAL.recommendations || getUser()?.role !== "ETU") return false;
+
+  try {
+    const recommendations = await listMyRecommendations();
+    dispatchStudentRecommendationsRefreshed({ recommendations, error: null });
+    return true;
+  } catch (error) {
+    dispatchStudentRecommendationsRefreshed({ recommendations: null, error });
+    return false;
+  }
 }
 
 export async function listMyApplications(params) {

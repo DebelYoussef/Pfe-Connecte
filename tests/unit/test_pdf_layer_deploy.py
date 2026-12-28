@@ -191,6 +191,12 @@ class FakeLambda(FakeLayerLambda):
 
 def run_ensure_lambdas(deploy, monkeypatch, lam, **env):
     monkeypatch.setattr(deploy, "aws", lambda service: lam)
+    monkeypatch.setattr(
+        deploy, "ensure_domain_notification_queue",
+        lambda: ("https://sqs.example.test/queue", "arn:aws:sqs:us-east-1:123:queue"),
+    )
+    monkeypatch.setattr(deploy, "ensure_domain_notification_event_source", lambda *args: None)
+    monkeypatch.setattr(deploy, "ensure_domain_notification_alarms", lambda: None)
     for name, value in env.items():
         monkeypatch.setenv(name, value)
     deploy.ensure_lambdas()

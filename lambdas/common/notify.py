@@ -14,7 +14,8 @@ TTL_SECONDS = 90 * 24 * 3600
 PAGE_SIZE = None  # DynamoDB page size for the byRole query (None = default 1 MB); tests lower it
 
 
-def create_notification(user_id, type, title, body, ref_type, ref_id, level="INFO"):
+def create_notification(user_id, type, title, body, ref_type, ref_id, level="INFO",
+                        notification_id=None, created_at=None):
     """Write one Notifications item and return it."""
     if type not in NOTIFICATION_TYPE:
         raise ValueError(f"Unknown notification type: {type}")
@@ -22,10 +23,10 @@ def create_notification(user_id, type, title, body, ref_type, ref_id, level="INF
         raise ValueError(f"Unknown notification refType: {ref_type}")
     if level not in NOTIFICATION_LEVEL:
         raise ValueError(f"Unknown notification level: {level}")
-    created_at = now_iso()
+    created_at = created_at or now_iso()
     item = {
         "userId": user_id,
-        "sk": f"{created_at}#{new_id()}",
+        "sk": f"{created_at}#{notification_id or new_id()}",
         "createdAt": created_at,
         "type": type,
         "title": title,
@@ -36,7 +37,14 @@ def create_notification(user_id, type, title, body, ref_type, ref_id, level="INF
         "read": False,
         "ttl": int(time.time()) + TTL_SECONDS,
     }
-    table("notifications").put_item(Item=item)
+    if notification_id:
+        table("notifications").put_item(
+            Item=item,
+            ConditionExpression="attribute_not_exists(#uid) AND attribute_not_exists(#sk)",
+            ExpressionAttributeNames={"#uid": "userId", "#sk": "sk"},
+        )
+    else:
+        table("notifications").put_item(Item=item)
     return item
 
 
