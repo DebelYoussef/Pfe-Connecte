@@ -15,7 +15,6 @@ import {
   getDeadline,
   getMe,
   getMyConvention,
-  getMyReport,
   getMySupervision,
   listMyApplications,
   listMyJournals,
@@ -106,7 +105,6 @@ export default function Home() {
       getMyConvention(),
       getMySupervision(),
       listMyJournals(),
-      getMyReport(),
       listNotifications(),
       getDeadline(),
     ])
@@ -118,7 +116,6 @@ export default function Home() {
           convention,
           supervision,
           journals,
-          report,
           notifications,
           deadline,
         ]) =>
@@ -129,7 +126,6 @@ export default function Home() {
             convention,
             supervision,
             journals,
-            report,
             notifications,
             deadline,
           }),
@@ -172,7 +168,7 @@ export default function Home() {
       data.convention?.state === "APPROVED",
       ["ACCEPTED", "ASSIGNED"].includes(data.supervision?.status),
       data.journals.items.length > 0,
-      data.report?.status === "VALIDATED",
+      false,
     ];
     let current = done.findIndex((value) => !value);
     return stepData.map((step, index) => ({
@@ -216,13 +212,6 @@ export default function Home() {
           tag: "Journal",
           text: "Remplir le journal de la semaine 45",
           to: "/student/journal",
-        }
-      : null,
-    data.report && data.report.status !== "VALIDATED"
-      ? {
-          tag: "Rapport",
-          text: "Suivre la validation de votre rapport",
-          to: "/student/rapport",
         }
       : null,
   ]

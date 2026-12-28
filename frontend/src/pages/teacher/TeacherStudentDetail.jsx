@@ -1,23 +1,12 @@
 import { useCallback, useEffect, useState } from "react";
-import {
-  ArrowLeft,
-  Check,
-  MessageSquareText,
-} from "lucide-react";
+import { ArrowLeft } from "lucide-react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import EmptyState from "../../components/ui/EmptyState";
-import ReportReviewDialog from "../../components/reports/ReportReviewDialog";
-import ReportVersionCard from "../../components/reports/ReportVersionCard";
 import Skeleton from "../../components/ui/Skeleton";
-import Toast from "../../components/ui/Toast";
-import Tooltip from "../../components/ui/Tooltip";
 import StatusBadge from "../../components/ui/StatusBadge";
 import {
-  getReportPdfUrl,
   listMySupervisions,
   listStudentJournals,
-  listStudentReports,
-  reviewReport,
 } from "../../services.teacher";
 import { formatWeekRange, weekEnd, weekNumber } from "../student/parts/weeks";
 import "./teacherStudentDetail.css";
@@ -43,42 +32,6 @@ function journalStatus(entry) {
     : { code: "SUBMITTED", label: "Soumise" };
 }
 
-function ReviewActions({ report, latest, onApprove, onRequestChanges }) {
-  const disabledReason = report.teacherDecision
-    ? "Vous avez déjà donné votre avis"
-    : "En attente de la nouvelle version de l'étudiant";
-  if (!latest || report.teacherDecision) {
-    return (
-      <div className="teacher-detail-actions">
-        <Tooltip content={disabledReason}>
-          <button type="button" disabled>
-            <Check size={15} />
-            Approuver
-          </button>
-        </Tooltip>
-        <Tooltip content={disabledReason}>
-          <button type="button" disabled>
-            <MessageSquareText size={15} />
-            Demander des modifications
-          </button>
-        </Tooltip>
-      </div>
-    );
-  }
-  return (
-    <div className="teacher-detail-actions">
-      <button type="button" onClick={onApprove}>
-        <Check size={15} />
-        Approuver
-      </button>
-      <button type="button" onClick={onRequestChanges}>
-        <MessageSquareText size={15} />
-        Demander des modifications
-      </button>
-    </div>
-  );
-}
-
 export default function TeacherStudentDetail() {
   const { studentId } = useParams();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -89,52 +42,32 @@ export default function TeacherStudentDetail() {
     forbidden: false,
     student: null,
     journals: [],
-    reports: [],
-    reportPdfUrls: {},
   });
-  const [dialog, setDialog] = useState(null);
-  const [comment, setComment] = useState("");
-  const [saving, setSaving] = useState(false);
-  const [actionError, setActionError] = useState("");
-  const [toast, setToast] = useState("");
 
   const fetchData = useCallback(async () => {
-      const { items: supervisions } = await listMySupervisions();
-      const student = supervisions.find(
-        (item) =>
-          item.studentId === studentId &&
-          ["ACCEPTED", "ASSIGNED"].includes(item.status),
-      );
-      if (!student) {
-        return {
-          loading: false,
-          error: "Ce dossier n’est pas accessible à votre compte.",
-          forbidden: true,
-          student: null,
-          journals: [],
-          reports: [],
-          reportPdfUrls: {},
-        };
-      }
-      const [journals, reports] = await Promise.all([
-        listStudentJournals(studentId),
-        listStudentReports(studentId),
-      ]);
-      const reportPdfUrls = await Promise.all(
-        reports.items.map(async (report) => {
-          const { url } = await getReportPdfUrl(studentId, report.version);
-          return [report.version, url];
-        }),
-      );
+    const { items: supervisions } = await listMySupervisions();
+    const student = supervisions.find(
+      (item) =>
+        item.studentId === studentId &&
+        ["ACCEPTED", "ASSIGNED"].includes(item.status),
+    );
+    if (!student) {
       return {
         loading: false,
-        error: null,
-        forbidden: false,
-        student,
-        journals: journals.items,
-        reports: reports.items,
-        reportPdfUrls: Object.fromEntries(reportPdfUrls),
+        error: "Ce dossier n’est pas accessible à votre compte.",
+        forbidden: true,
+        student: null,
+        journals: [],
       };
+    }
+    const journals = await listStudentJournals(studentId);
+    return {
+      loading: false,
+      error: null,
+      forbidden: false,
+      student,
+      journals: journals.items,
+    };
   }, [studentId]);
 
   const load = useCallback(async () => {
@@ -148,8 +81,6 @@ export default function TeacherStudentDetail() {
         forbidden: error?.status === 403,
         student: null,
         journals: [],
-        reports: [],
-        reportPdfUrls: {},
       });
     }
   }, [fetchData]);
@@ -168,40 +99,12 @@ export default function TeacherStudentDetail() {
             forbidden: error?.status === 403,
             student: null,
             journals: [],
-            reports: [],
           });
       });
     return () => {
       active = false;
     };
   }, [fetchData]);
-
-  async function submitReview(decision) {
-    const report = data.reports[0];
-    if (!report) return;
-    setSaving(true);
-    setActionError("");
-    try {
-      await reviewReport(report.studentId, report.version, {
-        decision,
-        comment: decision === "CHANGES_REQUESTED" ? comment : "",
-      });
-      setDialog(null);
-      setComment("");
-      await load();
-      setToast(
-        decision === "APPROVED"
-          ? "Votre avis a été enregistré."
-          : "La demande de modifications a été envoyée.",
-      );
-    } catch (error) {
-      setActionError(error?.message || "La décision n’a pas pu être enregistrée.");
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  const latestReport = data.reports[0];
 
   return (
     <section className="teacher-student-detail student-page">
@@ -278,15 +181,6 @@ export default function TeacherStudentDetail() {
             </button>
           </div>
 
-          {actionError && (
-            <div className="teacher-detail-action-error" role="alert">
-              <span>{actionError}</span>
-              <button type="button" onClick={() => setActionError("")}>
-                Fermer
-              </button>
-            </div>
-          )}
-
           {activeTab === "journal" ? (
             <section
               className="teacher-detail-panel"
@@ -341,60 +235,15 @@ export default function TeacherStudentDetail() {
               role="tabpanel"
               aria-label="Rapport"
             >
-              {data.reports.length ? (
-                <div className="teacher-report-history">
-                  {data.reports.map((report) => {
-                    const isLatest = report.version === latestReport?.version;
-                    return (
-                      <ReportVersionCard
-                        key={report.version}
-                        report={report}
-                        downloadUrl={data.reportPdfUrls[report.version]}
-                        actions={
-                          <ReviewActions
-                            report={report}
-                            latest={isLatest}
-                            onApprove={() => setDialog("approve")}
-                            onRequestChanges={() => {
-                              setComment("");
-                              setDialog("changes");
-                            }}
-                          />
-                        }
-                      />
-                    );
-                  })}
-                </div>
-              ) : (
-                <EmptyState
-                  title="Aucun rapport soumis"
-                  message="Les versions du rapport de cet étudiant apparaîtront ici."
-                />
-              )}
+              {/* NEEDS BACKEND (reports) */}
+              <p className="text-sm text-[var(--muted)]" role="status">
+                Le service des rapports n'est pas encore disponible.
+              </p>
             </section>
           )}
         </>
       )}
 
-      <ReportReviewDialog
-        open={Boolean(dialog)}
-        decision={dialog === "approve" ? "APPROVED" : "CHANGES_REQUESTED"}
-        comment={comment}
-        onCommentChange={setComment}
-        busy={saving}
-        onCancel={() => {
-          setDialog(null);
-          setComment("");
-        }}
-        onConfirm={() =>
-          void submitReview(
-            dialog === "approve" ? "APPROVED" : "CHANGES_REQUESTED",
-          )
-        }
-      />
-      {toast && (
-        <Toast message={toast} onClose={() => setToast("")} />
-      )}
     </section>
   );
 }

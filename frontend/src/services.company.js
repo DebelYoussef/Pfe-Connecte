@@ -46,6 +46,14 @@ export const REAL = {
   pdf: CONVENTION_REAL.pdf,
 };
 
+// NEEDS BACKEND (reports): no reports Lambda is deployed; do not use local report fixtures.
+function reportsUnavailable() {
+  return Object.assign(
+    new Error("Le service des rapports n'est pas encore disponible."),
+    { status: 501, code: "NEEDS_BACKEND" },
+  );
+}
+
 export const COMPANY_DATA_CHANGED_EVENT = "pfe:company-data-changed";
 export const COMPANY_APPLICATIONS_CHANGED_EVENT = "pfe:company-applications-changed";
 
@@ -1514,13 +1522,10 @@ export async function simulateStudentConventionModification(
 }
 
 export async function listMyReports({ status, limit = 100, cursor = null } = {}) {
-  const companyId = currentCompanyId();
-  const store = storeFor(companyId);
-  const items = store.reports
-    .filter((report) => report.companyId === companyId && (!status || report.status === status))
-    .sort((a, b) => b.submittedAt.localeCompare(a.submittedAt))
-    .map((report) => enrichReport(store, report));
-  return wait(page(items, limit, cursor));
+  void status;
+  void limit;
+  void cursor;
+  throw reportsUnavailable();
 }
 
 export async function listMyInterns({ limit = 100, cursor = null } = {}) {
@@ -1663,72 +1668,25 @@ export async function requestJournalChanges(
 }
 
 export async function listReportsForReview({ limit = 100, cursor = null } = {}) {
-  const companyId = currentCompanyId();
-  if (REAL.reports) {
-    const query = new URLSearchParams({
-      pending: "me",
-      limit: String(limit),
-    });
-    if (cursor) query.set("cursor", cursor);
-    return api(`/v1/reports?${query.toString()}`);
-  }
-  const store = storeFor(companyId);
-  const items = latestReportsForCompany(store, companyId).map((report) =>
-    enrichReport(store, report),
-  );
-  return wait(page(items, limit, cursor));
+  void limit;
+  void cursor;
+  throw reportsUnavailable();
 }
 
 export async function listCompanyReportHistory(
   studentId,
   { limit = 100, cursor = null } = {},
 ) {
-  const companyId = currentCompanyId();
-  if (REAL.reports)
-    throw fail(
-      501,
-      "NOT_IMPLEMENTED",
-      "L’historique complet des versions n’est pas disponible dans l’API.",
-    );
-  const store = storeFor(companyId);
-  findCompanyIntern(store, companyId, studentId);
-  // NOT IN API YET: the ENT report endpoint does not expose previous versions.
-  const items = store.reports
-    .filter(
-      (report) =>
-        report.companyId === companyId && report.studentId === studentId,
-    )
-    .sort((a, b) => Number(b.version) - Number(a.version))
-    .map((report) => enrichReport(store, report));
-  return wait(page(items, limit, cursor));
+  void studentId;
+  void limit;
+  void cursor;
+  throw reportsUnavailable();
 }
 
 export async function getReportPdfUrl(studentId, version) {
-  const companyId = currentCompanyId();
-  if (REAL.reports)
-    return api(
-      `/v1/reports/${encodeURIComponent(studentId)}/${encodeURIComponent(version)}/pdf-url`,
-    );
-  const store = storeFor(companyId);
-  findCompanyIntern(store, companyId, studentId);
-  const report = store.reports.find(
-    (item) =>
-      item.companyId === companyId &&
-      item.studentId === studentId &&
-      Number(item.version) === Number(version),
-  );
-  if (!report) throw fail(404, "NOT_FOUND", "Ce rapport est introuvable.");
-  const enriched = enrichReport(store, report);
-  const url = createPdfDataUrl([
-    "RAPPORT DE STAGE",
-    enriched.reportTitle,
-    `Stagiaire : ${enriched.studentName}`,
-    `Offre : ${enriched.offerTitle}`,
-    `Version : ${report.version}`,
-    `Soumis le : ${report.submittedAt}`,
-    `Empreinte : ${report.sha256 || ""}`,
-  ]);
-  return wait({ url, expiresIn: 300 });
+  void studentId;
+  void version;
+  throw reportsUnavailable();
 }
 
 export async function reviewReport(
@@ -1736,48 +1694,11 @@ export async function reviewReport(
   version,
   { decision, comment = "" } = {},
 ) {
-  const companyId = currentCompanyId();
-  if (REAL.reports) {
-    const normalizedComment = validateReportDecision(decision, comment);
-    const result = await api(
-      `/v1/reports/${encodeURIComponent(studentId)}/${encodeURIComponent(version)}/review`,
-      {
-        method: "POST",
-        body: {
-          decision,
-          ...(decision === "CHANGES_REQUESTED"
-            ? { comment: normalizedComment }
-            : {}),
-        },
-      },
-    );
-    notifyCompanyDataChanged();
-    return result;
-  }
-  const store = storeFor(companyId);
-  findCompanyIntern(store, companyId, studentId);
-  const normalizedComment = validateReportDecision(decision, comment);
-  const report = store.reports.find(
-    (item) =>
-      item.companyId === companyId &&
-      item.studentId === studentId &&
-      Number(item.version) === Number(version),
-  );
-  if (!report) throw fail(404, "NOT_FOUND", "Ce rapport est introuvable.");
-  const latest = latestReportsForCompany(store, companyId).find(
-    (item) => item.studentId === studentId,
-  );
-  if (
-    latest?.version !== report.version ||
-    report.companyDecision
-  )
-    throw fail(409, "CONFLICT", "Cette version a déjà été traitée ou n’est plus la plus récente.");
-  report.companyDecision = decision;
-  report.companyComment =
-    decision === "CHANGES_REQUESTED" ? normalizedComment : "";
-  report.status = reportStatus(report.companyDecision, report.teacherDecision);
-  notifyCompanyDataChanged();
-  return wait(copy(enrichReport(store, report)));
+  void studentId;
+  void version;
+  void decision;
+  void comment;
+  throw reportsUnavailable();
 }
 
 export async function simulateSupervisorReportDecision(
@@ -1785,34 +1706,11 @@ export async function simulateSupervisorReportDecision(
   version,
   { decision, comment = "" } = {},
 ) {
-  if (REAL.reports)
-    throw fail(
-      501,
-      "NOT_IMPLEMENTED",
-      "La simulation du retour de l’encadrant est réservée aux données de démonstration.",
-    );
-  const companyId = currentCompanyId();
-  const store = storeFor(companyId);
-  findCompanyIntern(store, companyId, studentId);
-  const normalizedComment = validateReportDecision(decision, comment);
-  const report = store.reports.find(
-    (item) =>
-      item.companyId === companyId &&
-      item.studentId === studentId &&
-      Number(item.version) === Number(version),
-  );
-  if (!report) throw fail(404, "NOT_FOUND", "Ce rapport est introuvable.");
-  const latest = latestReportsForCompany(store, companyId).find(
-    (item) => item.studentId === studentId,
-  );
-  if (latest?.version !== report.version || report.teacherDecision)
-    throw fail(409, "CONFLICT", "Cette version a déjà été traitée ou n’est plus la plus récente.");
-  report.teacherDecision = decision;
-  report.teacherComment =
-    decision === "CHANGES_REQUESTED" ? normalizedComment : "";
-  report.status = reportStatus(report.companyDecision, report.teacherDecision);
-  notifyCompanyDataChanged();
-  return wait(copy(enrichReport(store, report)));
+  void studentId;
+  void version;
+  void decision;
+  void comment;
+  throw reportsUnavailable();
 }
 
 export async function listCompanyNotifications({ limit = 100, cursor = null } = {}) {

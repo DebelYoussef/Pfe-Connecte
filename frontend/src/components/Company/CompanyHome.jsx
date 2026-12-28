@@ -18,7 +18,6 @@ import {
   listCompanyJournals,
   listCompanyNotifications,
   listMyInterns,
-  listReportsForReview,
 } from "../../services.company";
 import { useCompanyData } from "./CompanyDataContext";
 import {
@@ -103,18 +102,12 @@ export default function CompanyHome() {
     setLoading(true);
     setError(null);
     try {
-      const [
-        reports,
-        journals,
-        interns,
-        notifications,
-      ] = await Promise.all([
-        listReportsForReview({ limit: 100 }),
+      const [journals, interns, notifications] = await Promise.all([
         listCompanyJournals({ limit: 100 }),
         listMyInterns({ limit: 100 }),
         listCompanyNotifications({ limit: 100 }),
       ]);
-      setData({ reports: reports.items, journals: journals.items, interns: interns.items, notifications: notifications.items });
+      setData({ journals: journals.items, interns: interns.items, notifications: notifications.items });
     } catch (loadError) {
       setError(loadError);
     } finally {
@@ -143,7 +136,6 @@ export default function CompanyHome() {
         getCompanyConventionAction(convention, user.userId),
       ),
     );
-    const reportsToReview = data.reports.filter((report) => !report.companyDecision);
     const journalsToReview = data.journals.filter((journal) => !journal.validated);
     const lateWeeks = data.interns.flatMap((intern) => intern.lateWeeks || []);
     return {
@@ -152,7 +144,6 @@ export default function CompanyHome() {
         conventions,
         user.userId,
       ),
-      reportsToReview,
       journalsToReview,
       lateWeeks,
       recentNotifications: [...data.notifications]
@@ -168,7 +159,7 @@ export default function CompanyHome() {
         { label: "Offres ouvertes", value: openOffers.length, to: "/company/offres", icon: BriefcaseBusiness },
         { label: "Voir les candidatures", to: "/company/candidatures", icon: FileCheck2, linkOnly: true },
         { label: "Conventions à traiter", value: derived.conventionActionCount, to: "/company/conventions", icon: FileSignature },
-        { label: "Rapports à examiner", value: derived.reportsToReview.length, to: "/company/rapports", icon: FileText },
+        { label: "Rapports à examiner", value: "—", to: "/company/rapports", icon: FileText },
       ]
     : [];
 
@@ -305,7 +296,7 @@ export default function CompanyHome() {
                 <li><Link to="/company/candidatures"><FileCheck2 size={17} aria-hidden="true" /><span>Voir les candidatures</span></Link></li>
                 <li><Link to="/company/conventions"><FileSignature size={17} aria-hidden="true" /><span>Conventions</span><strong>{derived?.conventionActionCount ?? 0}</strong></Link></li>
                 <li><Link to="/company/journaux"><BookOpen size={17} aria-hidden="true" /><span>Journaux</span><strong>{(derived?.journalsToReview.length ?? 0) + (derived?.lateWeeks.length ?? 0)}</strong></Link></li>
-                <li><Link to="/company/rapports"><FileText size={17} aria-hidden="true" /><span>Rapports</span><strong>{derived?.reportsToReview.length ?? 0}</strong></Link></li>
+                <li><Link to="/company/rapports"><FileText size={17} aria-hidden="true" /><span>Rapports</span><strong>—</strong></Link></li>
               </ul>
             )}
           </section>
