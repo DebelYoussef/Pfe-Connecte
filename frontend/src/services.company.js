@@ -34,6 +34,13 @@ import {
   markNotificationRead as markRealNotificationRead,
   markAllRead as markAllRealNotificationsRead,
 } from "./services.notifications";
+import {
+  REAL as REPORTS_REAL,
+  getPendingReportCount,
+  getReportPdfUrl as getRealReportPdfUrl,
+  listReports as listRealReports,
+  reviewReport as reviewRealReport,
+} from "./services.reports";
 
 export const REAL = {
   me: true,
@@ -41,18 +48,10 @@ export const REAL = {
   applications: true,
   conventions: CONVENTION_REAL.conventions,
   journals: false,
-  reports: false,
+  reports: REPORTS_REAL.reports,
   notifications: NOTIFICATIONS_REAL.notifications,
   pdf: CONVENTION_REAL.pdf,
 };
-
-// NEEDS BACKEND (reports): no reports Lambda is deployed; do not use local report fixtures.
-function reportsUnavailable() {
-  return Object.assign(
-    new Error("Le service des rapports n'est pas encore disponible."),
-    { status: 501, code: "NEEDS_BACKEND" },
-  );
-}
 
 export const COMPANY_DATA_CHANGED_EVENT = "pfe:company-data-changed";
 export const COMPANY_APPLICATIONS_CHANGED_EVENT = "pfe:company-applications-changed";
@@ -1521,11 +1520,8 @@ export async function simulateStudentConventionModification(
   return wait(toConventionView(updated));
 }
 
-export async function listMyReports({ status, limit = 100, cursor = null } = {}) {
-  void status;
-  void limit;
-  void cursor;
-  throw reportsUnavailable();
+export async function listMyReports({ limit = 100, cursor = null } = {}) {
+  return listRealReports({ scope: "all", limit, cursor });
 }
 
 export async function listMyInterns({ limit = 100, cursor = null } = {}) {
@@ -1668,25 +1664,11 @@ export async function requestJournalChanges(
 }
 
 export async function listReportsForReview({ limit = 100, cursor = null } = {}) {
-  void limit;
-  void cursor;
-  throw reportsUnavailable();
-}
-
-export async function listCompanyReportHistory(
-  studentId,
-  { limit = 100, cursor = null } = {},
-) {
-  void studentId;
-  void limit;
-  void cursor;
-  throw reportsUnavailable();
+  return listRealReports({ scope: "pending", limit, cursor });
 }
 
 export async function getReportPdfUrl(studentId, version) {
-  void studentId;
-  void version;
-  throw reportsUnavailable();
+  return getRealReportPdfUrl(studentId, version);
 }
 
 export async function reviewReport(
@@ -1694,23 +1676,7 @@ export async function reviewReport(
   version,
   { decision, comment = "" } = {},
 ) {
-  void studentId;
-  void version;
-  void decision;
-  void comment;
-  throw reportsUnavailable();
-}
-
-export async function simulateSupervisorReportDecision(
-  studentId,
-  version,
-  { decision, comment = "" } = {},
-) {
-  void studentId;
-  void version;
-  void decision;
-  void comment;
-  throw reportsUnavailable();
+  return reviewRealReport(studentId, version, { decision, comment });
 }
 
 export async function listCompanyNotifications({ limit = 100, cursor = null } = {}) {
@@ -1764,13 +1730,8 @@ export function getCompanyConventionsToSignCount() {
   );
 }
 
-export function getCompanyReportsToReviewCount() {
-  const store = optionalStore();
-  const companyId = getUser()?.userId;
-  if (!store || !companyId) return 0;
-  return latestReportsForCompany(store, companyId).filter(
-    (report) => !report.companyDecision,
-  ).length;
+export async function getCompanyReportsToReviewCount() {
+  return getPendingReportCount();
 }
 
 export function getCompanyUnreadNotificationsCount() {

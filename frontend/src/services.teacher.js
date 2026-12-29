@@ -17,14 +17,21 @@ import {
   listSupervisionRequests,
   respondToSupervision as respondToRealSupervision,
 } from "./services.supervision";
+import {
+  REAL as REPORTS_REAL,
+  getReportPdfUrl as getRealReportPdfUrl,
+  listAllReports,
+  listReports as listRealReports,
+  reviewReport as reviewRealReport,
+} from "./services.reports";
 
 export const REAL = {
   me: true,
   expertise: true,
   supervisions: SUPERVISION_REAL.supervision,
   journals: true,
-  reports: false,
-  reportPdf: false,
+  reports: REPORTS_REAL.reports,
+  reportPdf: REPORTS_REAL.reports,
   notifications: NOTIFICATIONS_REAL.notifications,
 };
 
@@ -597,14 +604,6 @@ async function fetchSupervisionsByStatus(status) {
   return items;
 }
 
-// NEEDS BACKEND (reports): no reports Lambda is deployed; do not use report fixtures.
-function reportsUnavailable() {
-  return Object.assign(
-    new Error("Le service des rapports n'est pas encore disponible."),
-    { status: 501, code: "NEEDS_BACKEND" },
-  );
-}
-
 export async function getRequestedSupervisionCount() {
   if (REAL.supervisions) {
     return (await fetchSupervisionsByStatus("REQUESTED")).length;
@@ -696,8 +695,11 @@ export async function listStudentJournals(studentId) {
 }
 
 export async function listStudentReports(studentId) {
-  void studentId;
-  throw reportsUnavailable();
+  const items = await listAllReports({ scope: "all" });
+  return {
+    items: items.filter((report) => report.studentId === studentId),
+    nextCursor: null,
+  };
 }
 
 export async function listTeacherStudents() {
@@ -719,19 +721,24 @@ export async function listTeacherStudents() {
 }
 
 export async function listLatestTeacherReports() {
-  throw reportsUnavailable();
+  const items = await listAllReports({ scope: "all" });
+  return { items, nextCursor: null };
 }
 
-export async function reviewReport() {
-  throw reportsUnavailable();
+export async function listTeacherReportsPending() {
+  return listRealReports({ scope: "pending" });
 }
 
-export async function reviewReportAsCompany() {
-  throw reportsUnavailable();
+export async function reviewReport(studentId, version, options) {
+  return reviewRealReport(studentId, version, options);
 }
 
-export async function getReportPdfUrl() {
-  throw reportsUnavailable();
+export async function reviewReportAsCompany(studentId, version, options) {
+  return reviewRealReport(studentId, version, options);
+}
+
+export async function getReportPdfUrl(studentId, version) {
+  return getRealReportPdfUrl(studentId, version);
 }
 
 export async function listTeacherNotifications({ limit = 20, cursor } = {}) {

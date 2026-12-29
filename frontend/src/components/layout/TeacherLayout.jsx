@@ -15,6 +15,11 @@ import {
   markAllTeacherNotificationsRead,
 } from "../../services.teacher";
 import { notificationRouteMaps } from "../../lib/notificationRouting";
+import {
+  getReportErrorMessage,
+  getPendingReportCount,
+  REPORTS_CHANGED_EVENT,
+} from "../../services.reports";
 
 const notificationService = {
   listNotifications: listTeacherNotifications,
@@ -25,6 +30,8 @@ const notificationService = {
 export default function TeacherLayout() {
   const [requestCount, setRequestCount] = useState(0);
   const [supervisionError, setSupervisionError] = useState(null);
+  const [reportCount, setReportCount] = useState(undefined);
+  const [reportError, setReportError] = useState(null);
   const navItems = useMemo(
     () => [
       { to: "/teacher", label: "Tableau de bord", icon: LayoutDashboard, end: true },
@@ -35,7 +42,12 @@ export default function TeacherLayout() {
         icon: GraduationCap,
         badge: requestCount,
       },
-      { to: "/teacher/rapports", label: "Rapports PFE", icon: FileText },
+      {
+        to: "/teacher/rapports",
+        label: "Rapports PFE",
+        icon: FileText,
+        badge: reportCount,
+      },
       {
         to: "/teacher/notifications",
         label: "Notifications",
@@ -44,7 +56,7 @@ export default function TeacherLayout() {
       },
       { to: "/teacher/profil", label: "Mon profil", icon: UserRound },
     ],
-    [requestCount],
+    [requestCount, reportCount],
   );
 
   useEffect(
@@ -71,6 +83,35 @@ export default function TeacherLayout() {
     [],
   );
 
+  useEffect(() => {
+    let active = true;
+    const refreshReports = async () => {
+      try {
+        const count = await getPendingReportCount();
+        if (active) {
+          setReportCount(count);
+          setReportError(null);
+        }
+      } catch (error) {
+        if (active) {
+          setReportCount(undefined);
+          setReportError(error);
+        }
+      }
+    };
+    void refreshReports();
+    window.addEventListener(REPORTS_CHANGED_EVENT, refreshReports);
+    return () => {
+      active = false;
+      window.removeEventListener(REPORTS_CHANGED_EVENT, refreshReports);
+    };
+  }, []);
+
+  const countErrorMessages = [
+    supervisionError && "Demandes : impossible de récupérer le nombre de demandes.",
+    reportError && `Rapports : ${getReportErrorMessage(reportError)}`,
+  ].filter(Boolean);
+
   return (
     <AppShell
       roleLabel="Enseignant"
@@ -78,11 +119,20 @@ export default function TeacherLayout() {
       profilePath="/teacher/profil"
       notificationRouteMap={notificationRouteMaps.ENS}
       notificationService={notificationService}
-      errorBanner={supervisionError ? {
-        title: "Impossible de mettre à jour le nombre de demandes",
-        message: supervisionError.message || "Une erreur est survenue.",
-        onRetry: () => window.dispatchEvent(new Event("pfe:teacher-data-changed")),
-      } : null}
+      errorBanner={
+        countErrorMessages.length
+          ? {
+              title: "Impossible de mettre à jour certains compteurs",
+              message: countErrorMessages.join(" "),
+              onRetry: () => {
+                if (supervisionError)
+                  window.dispatchEvent(new Event("pfe:teacher-data-changed"));
+                if (reportError)
+                  window.dispatchEvent(new Event(REPORTS_CHANGED_EVENT));
+              },
+            }
+          : null
+      }
     />
   );
 }

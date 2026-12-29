@@ -2133,8 +2133,8 @@ h2 {
 .report-locked p {
   color: var(--muted);
 }
-.upload-card h2,
-.report-history h2 {
+.upload-card h3,
+.report-history h3 {
   font:
     600 25px "Source Serif 4",
     Georgia,
@@ -6977,7 +6977,7 @@ a.company-dashboard-stat:hover {
 .company-journals-page .ui-empty-state h2,
 .company-journal-detail .ui-empty-state h2,
 .company-reports-page .ui-empty-state h2,
-.company-history-card .teacher-report-title h2 { margin: 0; font: 600 16px/1.35 "IBM Plex Sans", sans-serif; }
+.company-history-card .teacher-report-title h3 { margin: 0; font: 600 16px/1.35 "IBM Plex Sans", sans-serif; }
 .company-report-history { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 10px; }
 .company-history-card { min-width: 0; }
 .company-history-card .teacher-report-card { height: 100%; padding: 14px; border: 1px solid var(--border); border-radius: 4px; background: var(--surface); }

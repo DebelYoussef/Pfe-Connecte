@@ -12,7 +12,6 @@ import {
 import AppShell from "../layout/AppShell";
 import ErrorBanner from "../ErrorBanner";
 import {
-  getCompanyReportsToReviewCount,
   listMyInterns,
   listCompanyNotifications,
   markCompanyNotificationRead,
@@ -21,8 +20,17 @@ import {
 import { countCompanyConventionActions } from "../../lib/companyConventionSummary";
 import { notificationRouteMaps } from "../../lib/notificationRouting";
 import { CompanyDataProvider, useCompanyData } from "./CompanyDataContext";
+import {
+  getPendingReportCount,
+  REPORTS_CHANGED_EVENT,
+} from "../../services.reports";
 
-const navigation = (conventionsToProcess, journalCount, applicationCounts) => [
+const navigation = (
+  conventionsToProcess,
+  journalCount,
+  applicationCounts,
+  reportCount,
+) => [
   { to: "/company", label: "Accueil", icon: LayoutDashboard, end: true },
   { to: "/company/offres", label: "Mes offres", icon: BriefcaseBusiness },
   {
@@ -44,7 +52,7 @@ const navigation = (conventionsToProcess, journalCount, applicationCounts) => [
     to: "/company/rapports",
     label: "Rapports",
     icon: FileText,
-    badge: getCompanyReportsToReviewCount(),
+    badge: reportCount,
   },
   {
     to: "/company/notifications",
@@ -71,6 +79,8 @@ function CompanyLayoutContent() {
   } = useCompanyData();
   const [conventionsToProcess, setConventionsToProcess] = useState(undefined);
   const [journalCount, setJournalCount] = useState(0);
+  const [reportCount, setReportCount] = useState(undefined);
+  const [reportError, setReportError] = useState(null);
 
   useEffect(() => {
     setConventionsToProcess(
@@ -97,6 +107,30 @@ function CompanyLayoutContent() {
     };
   }, []);
 
+  useEffect(() => {
+    let active = true;
+    const refreshReports = async () => {
+      try {
+        const count = await getPendingReportCount();
+        if (active) {
+          setReportCount(count);
+          setReportError(null);
+        }
+      } catch (error) {
+        if (active) {
+          setReportCount(undefined);
+          setReportError(error);
+        }
+      }
+    };
+    void refreshReports();
+    window.addEventListener(REPORTS_CHANGED_EVENT, refreshReports);
+    return () => {
+      active = false;
+      window.removeEventListener(REPORTS_CHANGED_EVENT, refreshReports);
+    };
+  }, []);
+
   return (
     <>
       {conventionsError && (
@@ -106,9 +140,21 @@ function CompanyLayoutContent() {
           onRetry={() => refreshConventions().catch(() => {})}
         />
       )}
+      {reportError && (
+        <ErrorBanner
+          title="Impossible de charger le nombre de rapports à examiner"
+          message={reportError.message || "Veuillez réessayer."}
+          onRetry={() => window.dispatchEvent(new Event(REPORTS_CHANGED_EVENT))}
+        />
+      )}
       <AppShell
         roleLabel="Entreprise"
-        navItems={navigation(conventionsToProcess, journalCount, Object.keys(applicationCounts).length ? applicationCounts : null)}
+        navItems={navigation(
+          conventionsToProcess,
+          journalCount,
+          Object.keys(applicationCounts).length ? applicationCounts : null,
+          reportCount,
+        )}
         profilePath="/company/profil"
         notificationRouteMap={notificationRouteMaps.ENT}
         notificationService={notificationService}

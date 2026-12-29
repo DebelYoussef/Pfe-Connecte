@@ -45,6 +45,13 @@ import {
   listTeachers as listRealTeachers,
   requestSupervision as requestRealSupervision,
 } from "./services.supervision";
+import {
+  REAL as REPORTS_REAL,
+  createReportUploadUrl as createRealReportUploadUrl,
+  getReportPdfUrl as getRealReportPdfUrl,
+  listAllMyReports,
+  listMyReports as listRealMyReports,
+} from "./services.reports";
 
 // REAL/MOCK SWITCH. true = real API (src/api.js), false = the previous mock, per group.
 // Flip one group back to false if something breaks. Edit it here: the mock state below is built
@@ -60,7 +67,7 @@ const REAL = {
   notifications: NOTIFICATIONS_REAL.notifications,
   teachers: SUPERVISION_REAL.teachers,
   supervision: SUPERVISION_REAL.supervision,
-  reports: false,
+  reports: REPORTS_REAL.reports,
 };
 export { REAL };
 export const MOCK_SCENARIO = "supervised";
@@ -499,29 +506,18 @@ export async function getInternshipPeriod() {
   );
   return wait({ startDate: start.toISOString().slice(0, 10), endDate: null });
 }
-// NEEDS BACKEND (reports): no reports Lambda is deployed; report operations must not use local fixtures.
-function reportsUnavailable() {
-  return {
-    status: 501,
-    code: "NEEDS_BACKEND",
-    message: "Le service des rapports n'est pas encore disponible.",
-    details: {},
-  };
-}
 export async function listMyReports() {
-  throw reportsUnavailable();
+  return listRealMyReports();
 }
 export async function getMyReport() {
-  throw reportsUnavailable();
+  const reports = await listAllMyReports();
+  return reports[0] || null;
 }
 export async function createReportUploadUrl() {
-  throw reportsUnavailable();
+  return createRealReportUploadUrl();
 }
-export async function getReportPdfUrl() {
-  throw reportsUnavailable();
-}
-export async function submitMockReport() {
-  throw reportsUnavailable();
+export async function getReportPdfUrl(studentId, version) {
+  return getRealReportPdfUrl(studentId, version);
 }
 const allMockNotifications = [
   {
@@ -715,7 +711,6 @@ export async function uploadToPresignedPost(
   onProgress = () => {},
 ) {
   const { url, fields = {}, key = "" } = presigned;
-  if (key.startsWith("reports/")) throw reportsUnavailable();
   if (url.startsWith("/mock")) return mockUpload(key, file, onProgress);
   return new Promise((resolve, reject) => {
     const form = new FormData();

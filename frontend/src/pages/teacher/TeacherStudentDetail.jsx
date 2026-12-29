@@ -1,13 +1,23 @@
 import { useCallback, useEffect, useState } from "react";
 import { ArrowLeft } from "lucide-react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
+import ErrorBanner from "../../components/ErrorBanner";
 import EmptyState from "../../components/ui/EmptyState";
+import ReportReviewDialog from "../../components/reports/ReportReviewDialog";
+import ReportVersionCard from "../../components/reports/ReportVersionCard";
 import Skeleton from "../../components/ui/Skeleton";
 import StatusBadge from "../../components/ui/StatusBadge";
 import {
   listMySupervisions,
   listStudentJournals,
 } from "../../services.teacher";
+import {
+  getReportErrorMessage,
+  getReportPdfUrl,
+  listAllReports,
+  reviewReport,
+} from "../../services.reports";
+import { buttonVariants } from "../student/parts/ui";
 import { formatWeekRange, weekEnd, weekNumber } from "../student/parts/weeks";
 import "./teacherStudentDetail.css";
 
@@ -43,6 +53,17 @@ export default function TeacherStudentDetail() {
     student: null,
     journals: [],
   });
+  const [reportState, setReportState] = useState({
+    loading: false,
+    error: null,
+    report: null,
+    pending: false,
+  });
+  const [reviewTarget, setReviewTarget] = useState(null);
+  const [comment, setComment] = useState("");
+  const [reviewBusy, setReviewBusy] = useState(false);
+  const [actionError, setActionError] = useState(null);
+  const [downloading, setDownloading] = useState(false);
 
   const fetchData = useCallback(async () => {
     const { items: supervisions } = await listMySupervisions();
@@ -68,6 +89,30 @@ export default function TeacherStudentDetail() {
       student,
       journals: journals.items,
     };
+  }, [studentId]);
+
+  const loadReport = useCallback(async () => {
+    setReportState((current) => ({ ...current, loading: true, error: null }));
+    try {
+      const [latestReports, pendingReports] = await Promise.all([
+        listAllReports({ scope: "all" }),
+        listAllReports({ scope: "pending" }),
+      ]);
+      const report =
+        latestReports.find((item) => item.studentId === studentId) || null;
+      const pending = pendingReports.some(
+        (item) => item.studentId === studentId && !item.teacherDecision,
+      );
+      setReportState({ loading: false, error: null, report, pending });
+      return { report, pending };
+    } catch (error) {
+      setReportState((current) => ({
+        ...current,
+        loading: false,
+        error,
+      }));
+      throw error;
+    }
   }, [studentId]);
 
   const load = useCallback(async () => {
@@ -105,6 +150,60 @@ export default function TeacherStudentDetail() {
       active = false;
     };
   }, [fetchData]);
+
+  useEffect(() => {
+    if (activeTab !== "report" || !data.student) return;
+    loadReport().catch(() => {});
+  }, [activeTab, data.student, loadReport]);
+
+  async function downloadReport(report) {
+    setDownloading(true);
+    const popup = window.open("about:blank", "_blank");
+    if (popup) popup.opener = null;
+    try {
+      const { url } = await getReportPdfUrl(report.studentId, report.version);
+      if (popup) popup.location.href = url;
+      else window.open(url, "_blank", "noopener,noreferrer");
+    } catch (error) {
+      popup?.close();
+      setActionError(error);
+    } finally {
+      setDownloading(false);
+    }
+  }
+
+  async function submitReview() {
+    if (!reviewTarget) return;
+    setReviewBusy(true);
+    setActionError(null);
+    try {
+      await reviewReport(reviewTarget.studentId, reviewTarget.version, {
+        decision: reviewTarget.decision,
+        comment,
+      });
+      setReviewTarget(null);
+      setComment("");
+      await loadReport();
+    } catch (error) {
+      if (error?.status === 409) {
+        try {
+          await loadReport();
+          setActionError({
+            localMessage:
+              "Ce rapport a déjà été traité ou remplacé. Les données ont été actualisées.",
+          });
+        } catch (refreshError) {
+          setActionError(refreshError);
+        }
+      } else {
+        setActionError(error);
+      }
+      setReviewTarget(null);
+      setComment("");
+    } finally {
+      setReviewBusy(false);
+    }
+  }
 
   return (
     <section className="teacher-student-detail student-page">
@@ -235,14 +334,86 @@ export default function TeacherStudentDetail() {
               role="tabpanel"
               aria-label="Rapport"
             >
-              {/* NEEDS BACKEND (reports) */}
-              <p className="text-sm text-[var(--muted)]" role="status">
-                Le service des rapports n'est pas encore disponible.
-              </p>
+              {reportState.error && (
+                <ErrorBanner
+                  title="Impossible de charger le rapport"
+                  message={getReportErrorMessage(reportState.error)}
+                  onRetry={() => loadReport().catch(() => {})}
+                />
+              )}
+              {actionError && (
+                <ErrorBanner
+                  title="Action impossible"
+                  message={
+                    actionError.localMessage || getReportErrorMessage(actionError)
+                  }
+                  onClose={() => setActionError(null)}
+                />
+              )}
+              {reportState.loading ? (
+                <div className="teacher-detail-loading" aria-busy="true">
+                  <Skeleton />
+                </div>
+              ) : reportState.report ? (
+                <ReportVersionCard
+                  report={reportState.report}
+                  downloading={downloading}
+                  onDownload={() => void downloadReport(reportState.report)}
+                  actions={
+                    reportState.pending && !reportState.report.teacherDecision ? (
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          className={buttonVariants.secondary}
+                          onClick={() => {
+                            setComment("");
+                            setReviewTarget({
+                              ...reportState.report,
+                              decision: "CHANGES_REQUESTED",
+                            });
+                          }}
+                        >
+                          Demander des modifications
+                        </button>
+                        <button
+                          type="button"
+                          className={buttonVariants.primary}
+                          onClick={() => {
+                            setComment("");
+                            setReviewTarget({
+                              ...reportState.report,
+                              decision: "APPROVED",
+                            });
+                          }}
+                        >
+                          Approuver
+                        </button>
+                      </div>
+                    ) : null
+                  }
+                />
+              ) : (
+                <EmptyState
+                  title="Aucun rapport soumis"
+                  message="Le rapport de cet étudiant apparaîtra ici après son dépôt."
+                />
+              )}
             </section>
           )}
         </>
       )}
+      <ReportReviewDialog
+        open={Boolean(reviewTarget)}
+        decision={reviewTarget?.decision}
+        comment={comment}
+        onCommentChange={setComment}
+        busy={reviewBusy}
+        onCancel={() => {
+          setReviewTarget(null);
+          setComment("");
+        }}
+        onConfirm={() => void submitReview()}
+      />
 
     </section>
   );
