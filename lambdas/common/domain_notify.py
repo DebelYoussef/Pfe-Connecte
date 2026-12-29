@@ -1,4 +1,4 @@
-"""Outbox event helpers for supervision and journal notifications."""
+"""Outbox event helpers for supervision, journal and report notifications."""
 import uuid
 
 from boto3.dynamodb.types import TypeSerializer
@@ -33,6 +33,18 @@ TEXTS = {
     "JOURNAL_RESUBMITTED": (
         "Journal corrigé",
         "Une entrée de journal corrigée attend votre action. Ouvrez PFE Connect pour la consulter.",
+    ),
+    "REPORT_SUBMITTED": (
+        "Nouveau rapport à évaluer",
+        "Un rapport de stage attend votre évaluation. Ouvrez PFE Connect pour le consulter.",
+    ),
+    "REPORT_REVIEWED": (
+        "Rapport évalué",
+        "Votre rapport de stage a reçu une évaluation. Ouvrez PFE Connect pour la consulter.",
+    ),
+    "REPORT_VALIDATED": (
+        "Rapport validé",
+        "Un rapport de stage a été validé. Ouvrez PFE Connect pour le consulter.",
     ),
 }
 

@@ -1,6 +1,7 @@
-"""Delete everything deploy.py created. Order: API (its JWT authorizer goes with it), Schedules, Lambdas,
-Layers, Cognito (hosted UI domain, then the user pool with its client, identity providers and users),
-tables, buckets.
+"""Delete everything deploy.py created. Order: API (its JWT authorizer goes with it), Schedules,
+event source Mappings, Lambdas, Layers, Alarms, Log groups, Queues, Cognito (hosted UI domain, then
+the user pool with its client, identity providers and users), tables, buckets (their CORS, lifecycle
+and S3 notification go with them).
 
   python infra/teardown.py --yes
 """
@@ -34,7 +35,8 @@ def delete_api():
             return
 
 
-GONE = ("ResourceNotFoundException", "NotFoundException", "NoSuchEntity")
+GONE = ("ResourceNotFoundException", "NotFoundException", "NoSuchEntity", "ResourceNotFound",
+        "QueueDoesNotExist", "AWS.SimpleQueueService.NonExistentQueue")
 
 
 def _gone_or_denied(err, what):
@@ -70,6 +72,61 @@ def delete_schedules():
             except ClientError as err:
                 if not _gone_or_denied(err, what):
                     raise
+
+
+def delete_event_source_mappings():
+    """The SQS -> worker mapping (it survives the deletion of its function)."""
+    lam = aws("lambda")
+    fn = C.function_name("domain_notification_worker")
+    try:
+        mappings, marker = [], None
+        while True:
+            page = lam.list_event_source_mappings(
+                FunctionName=fn, **({"Marker": marker} if marker else {}))
+            mappings += page.get("EventSourceMappings", [])
+            marker = page.get("NextMarker")
+            if not marker:
+                break
+        for mapping in mappings:
+            lam.delete_event_source_mapping(UUID=mapping["UUID"])
+            print(f"  - event source mapping {mapping['UUID']}")
+    except ClientError as err:
+        if not _gone_or_denied(err, f"event source mappings of {fn}"):
+            raise
+
+
+def delete_alarms():
+    try:
+        aws("cloudwatch").delete_alarms(AlarmNames=list(C.NOTIFICATION_ALARMS))
+        print(f"  - {len(C.NOTIFICATION_ALARMS)} alarms")
+    except ClientError as err:
+        if not _gone_or_denied(err, "alarms"):
+            raise
+
+
+def delete_log_groups():
+    """The log group of every Lambda (metric filters go with their group)."""
+    logs = aws("logs")
+    for lambda_dir in sorted(set(C.FUNCTIONS) | set(C.ALL_SCHEDULED)):
+        name = f"/aws/lambda/{C.function_name(lambda_dir)}"
+        try:
+            logs.delete_log_group(logGroupName=name)
+            print(f"  - {name}")
+        except ClientError as err:
+            if not _gone_or_denied(err, name):
+                raise
+
+
+def delete_queues():
+    """Main queue first, then its DLQ. AWS refuses to recreate a queue name for 60 seconds."""
+    sqs = aws("sqs")
+    for name in (C.DOMAIN_NOTIFICATION_QUEUE_NAME, C.DOMAIN_NOTIFICATION_DLQ_NAME):
+        try:
+            sqs.delete_queue(QueueUrl=sqs.get_queue_url(QueueName=name)["QueueUrl"])
+            print(f"  - queue {name}")
+        except ClientError as err:
+            if not _gone_or_denied(err, f"queue {name}"):
+                raise
 
 
 def delete_lambdas():
@@ -178,7 +235,10 @@ if __name__ == "__main__":
         raise SystemExit("Aborted")
     # Phase 3: delete the SNS topic here.
     for label, step in (("API", delete_api), ("Schedules", delete_schedules),
+                        ("Mappings", delete_event_source_mappings),
                         ("Lambdas", delete_lambdas), ("Layers", delete_layers),
+                        ("Alarms", delete_alarms), ("Log groups", delete_log_groups),
+                        ("Queues", delete_queues),
                         ("Cognito", delete_cognito), ("Tables", delete_tables), ("Buckets", delete_buckets)):
         print(label)
         step()

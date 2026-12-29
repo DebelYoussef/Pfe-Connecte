@@ -354,6 +354,8 @@ def assign_supervisor(req):
     convention = _get_convention(student.get("conventionId"))
     if not convention or convention.get("studentId") != student_id:
         raise Conflict("The student's convention is unavailable")
+    if convention.get("state") != "APPROVED":
+        raise Conflict("An approved convention is required to assign a supervisor")
 
     now = now_iso()
     item = _student_snapshot(student, teacher, convention)
@@ -378,9 +380,12 @@ def assign_supervisor(req):
             "TableName": table_name("conventions"),
             "Key": {"conventionId": _ser(convention["conventionId"])},
             "UpdateExpression": "REMOVE #ns",
-            "ConditionExpression": "attribute_exists(conventionId) AND studentId = :student",
-            "ExpressionAttributeNames": {"#ns": "noSupervisorEtab"},
-            "ExpressionAttributeValues": _to_dynamo({":student": student_id}),
+            "ConditionExpression": (
+                "attribute_exists(conventionId) AND studentId = :student "
+                "AND #state = :approved"),
+            "ExpressionAttributeNames": {"#ns": "noSupervisorEtab", "#state": "state"},
+            "ExpressionAttributeValues": _to_dynamo(
+                {":student": student_id, ":approved": "APPROVED"}),
         }},
     ]
     transact.extend(
@@ -397,6 +402,9 @@ def assign_supervisor(req):
                 Key={"studentId": student_id}, ConsistentRead=True).get("Item")
             if current and current.get("status") not in SUPERVISED_STATUSES:
                 raise Conflict("Only an existing supervised student can be reassigned")
+            latest = _get_convention(convention["conventionId"])
+            if not latest or latest.get("state") != "APPROVED":
+                raise Conflict("An approved convention is required to assign a supervisor")
             raise Conflict("The supervision assignment has changed")
         raise
 

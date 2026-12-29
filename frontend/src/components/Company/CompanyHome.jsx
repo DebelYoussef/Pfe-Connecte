@@ -15,10 +15,13 @@ import EmptyState from "../../components/ui/EmptyState";
 import Skeleton from "../../components/ui/Skeleton";
 import StatusBadge from "../../components/ui/StatusBadge";
 import {
-  listCompanyJournals,
   listCompanyNotifications,
-  listMyInterns,
+  listAllMyInterns,
 } from "../../services.company";
+import {
+  listAllReports,
+  REPORTS_CHANGED_EVENT,
+} from "../../services.reports";
 import { useCompanyData } from "./CompanyDataContext";
 import {
   countCompanyConventionActions,
@@ -28,7 +31,7 @@ import {
 const notificationRoutes = {
   APPLICATION: (id) => `/company/candidatures?offer=${encodeURIComponent(id)}`,
   CONVENTION: (id) => `/company/conventions/${encodeURIComponent(id)}`,
-  JOURNAL: (id) => `/company/journaux/${encodeURIComponent(id)}`,
+  JOURNAL: () => "/company/journaux",
   REPORT: () => "/company/rapports",
   OFFER: (id) => `/company/offres/${encodeURIComponent(id)}`,
 };
@@ -90,6 +93,11 @@ export default function CompanyHome() {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+  const [reportsState, setReportsState] = useState({
+    loading: true,
+    error: null,
+    items: [],
+  });
   const [attempt, setAttempt] = useState(0);
   const user = getUser() || {};
   const displayName =
@@ -102,16 +110,35 @@ export default function CompanyHome() {
     setLoading(true);
     setError(null);
     try {
-      const [journals, interns, notifications] = await Promise.all([
-        listCompanyJournals({ limit: 100 }),
-        listMyInterns({ limit: 100 }),
+      const [interns, notifications] = await Promise.all([
+        listAllMyInterns(),
         listCompanyNotifications({ limit: 100 }),
       ]);
-      setData({ journals: journals.items, interns: interns.items, notifications: notifications.items });
+      setData({
+        journals: interns.flatMap((intern) => intern.journals),
+        journalCountAvailable: interns.every(
+          (intern) => !intern.journalHasMore,
+        ),
+        notifications: notifications.items,
+      });
     } catch (loadError) {
       setError(loadError);
     } finally {
       setLoading(false);
+    }
+  }, []);
+
+  const loadReports = useCallback(async () => {
+    setReportsState((current) => ({ ...current, loading: true, error: null }));
+    try {
+      const items = await listAllReports({ scope: "pending" });
+      setReportsState({ loading: false, error: null, items });
+    } catch (reportError) {
+      setReportsState((current) => ({
+        ...current,
+        loading: false,
+        error: reportError,
+      }));
     }
   }, []);
 
@@ -126,6 +153,12 @@ export default function CompanyHome() {
   }, [load, attempt]);
 
   useEffect(() => {
+    void loadReports();
+    window.addEventListener(REPORTS_CHANGED_EVENT, loadReports);
+    return () => window.removeEventListener(REPORTS_CHANGED_EVENT, loadReports);
+  }, [loadReports]);
+
+  useEffect(() => {
     document.title = "Accueil entreprise · PFE Connect";
   }, []);
 
@@ -136,8 +169,9 @@ export default function CompanyHome() {
         getCompanyConventionAction(convention, user.userId),
       ),
     );
-    const journalsToReview = data.journals.filter((journal) => !journal.validated);
-    const lateWeeks = data.interns.flatMap((intern) => intern.lateWeeks || []);
+    const journalsToReview = data.journals.filter(
+      (journal) => journal.state === "SUBMITTED",
+    );
     return {
       conventionActions,
       conventionActionCount: countCompanyConventionActions(
@@ -145,7 +179,7 @@ export default function CompanyHome() {
         user.userId,
       ),
       journalsToReview,
-      lateWeeks,
+      journalCountAvailable: data.journalCountAvailable,
       recentNotifications: [...data.notifications]
         .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
         .slice(0, 5),
@@ -159,7 +193,14 @@ export default function CompanyHome() {
         { label: "Offres ouvertes", value: openOffers.length, to: "/company/offres", icon: BriefcaseBusiness },
         { label: "Voir les candidatures", to: "/company/candidatures", icon: FileCheck2, linkOnly: true },
         { label: "Conventions à traiter", value: derived.conventionActionCount, to: "/company/conventions", icon: FileSignature },
-        { label: "Rapports à examiner", value: "—", to: "/company/rapports", icon: FileText },
+        {
+          label: "Rapports à examiner",
+          value: reportsState.loading || reportsState.error
+            ? "—"
+            : reportsState.items.length,
+          to: "/company/rapports",
+          icon: FileText,
+        },
       ]
     : [];
 
@@ -180,8 +221,15 @@ export default function CompanyHome() {
       {error && (
         <ErrorBanner
           title="Impossible de charger le tableau de bord"
-          message={error.message || "Veuillez réessayer."}
+          message="Certains éléments du tableau de bord n’ont pas pu être chargés. Vérifiez votre connexion puis réessayez."
           onRetry={retry}
+        />
+      )}
+      {reportsState.error && (
+        <ErrorBanner
+          title="Impossible de charger les rapports à examiner"
+          message={reportsState.error.message || "Veuillez réessayer."}
+          onRetry={() => void loadReports()}
         />
       )}
       {offersError && (
@@ -295,8 +343,8 @@ export default function CompanyHome() {
               <ul className="company-task-list">
                 <li><Link to="/company/candidatures"><FileCheck2 size={17} aria-hidden="true" /><span>Voir les candidatures</span></Link></li>
                 <li><Link to="/company/conventions"><FileSignature size={17} aria-hidden="true" /><span>Conventions</span><strong>{derived?.conventionActionCount ?? 0}</strong></Link></li>
-                <li><Link to="/company/journaux"><BookOpen size={17} aria-hidden="true" /><span>Journaux</span><strong>{(derived?.journalsToReview.length ?? 0) + (derived?.lateWeeks.length ?? 0)}</strong></Link></li>
-                <li><Link to="/company/rapports"><FileText size={17} aria-hidden="true" /><span>Rapports</span><strong>—</strong></Link></li>
+                <li><Link to="/company/journaux"><BookOpen size={17} aria-hidden="true" /><span>Journaux</span><strong>{derived?.journalCountAvailable ? derived.journalsToReview.length : "—"}</strong></Link></li>
+                <li><Link to="/company/rapports"><FileText size={17} aria-hidden="true" /><span>Rapports</span><strong>{reportsState.loading || reportsState.error ? "—" : reportsState.items.length}</strong></Link></li>
               </ul>
             )}
           </section>

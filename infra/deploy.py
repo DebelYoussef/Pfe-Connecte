@@ -1,7 +1,7 @@
 """Idempotent deploy. Safe to run twice.
 
   python infra/deploy.py                  # everything
-  python infra/deploy.py --only tables    # tables | buckets | cognito | lambdas | schedule | api
+  python infra/deploy.py --only tables    # tables|buckets|cognito|lambdas|triggers|schedule|api
   python infra/deploy.py --no-schedule    # skips all schedules; outbox notifications will not dispatch
 """
 import argparse
@@ -130,9 +130,9 @@ def ensure_buckets():
         s3.put_public_access_block(Bucket=name, PublicAccessBlockConfiguration={
             "BlockPublicAcls": True, "IgnorePublicAcls": True,
             "BlockPublicPolicy": True, "RestrictPublicBuckets": True})
-    # browser uploads of reports with presigned PUT URLs
+    # browser uploads of reports with a presigned POST, downloads with a presigned GET
     s3.put_bucket_cors(Bucket=names["reports"], CORSConfiguration={"CORSRules": [{
-        "AllowedMethods": ["PUT", "GET"], "AllowedOrigins": ["*"],
+        "AllowedMethods": ["POST", "GET", "HEAD"], "AllowedOrigins": ["*"],
         "AllowedHeaders": ["*"], "MaxAgeSeconds": 3000}]})
     # documents bucket (schema.md 12.1, 12.5): student CVs under cvs/ are uploaded with a presigned
     # POST and read inline in the app with a presigned GET
@@ -734,6 +734,39 @@ def ensure_lambdas():
     print("  ! Verify LabRole has notification queue and outbox DynamoDB permissions.")
 
 
+# -------------------------------------------------------------- triggers
+def ensure_triggers():
+    """S3 ObjectCreated on uploads/ of the reports bucket -> report-ingest. Idempotent: the
+    permission is added once and our notification is replaced by its Id, others are kept."""
+    print("Triggers")
+    lam, s3 = aws("lambda"), aws("s3")
+    fn = C.function_name(C.REPORT_INGEST_LAMBDA)
+    bucket = C.bucket_name("reports", ACCOUNT)
+    fn_arn = lam.get_function(FunctionName=fn)["Configuration"]["FunctionArn"]
+    try:
+        lam.add_permission(
+            FunctionName=fn, StatementId=C.REPORT_PERMISSION_ID, Action="lambda:InvokeFunction",
+            Principal="s3.amazonaws.com", SourceArn=f"arn:aws:s3:::{bucket}",
+            SourceAccount=ACCOUNT)
+    except lam.exceptions.ResourceConflictException:
+        pass
+    current = s3.get_bucket_notification_configuration(Bucket=bucket)
+    config = {key: current[key] for key in (
+        "TopicConfigurations", "QueueConfigurations", "LambdaFunctionConfigurations",
+        "EventBridgeConfiguration") if key in current}
+    config["LambdaFunctionConfigurations"] = [
+        c for c in config.get("LambdaFunctionConfigurations", [])
+        if c.get("Id") != C.REPORT_TRIGGER_ID
+    ] + [{
+        "Id": C.REPORT_TRIGGER_ID, "LambdaFunctionArn": fn_arn,
+        "Events": ["s3:ObjectCreated:*"],
+        "Filter": {"Key": {"FilterRules": [
+            {"Name": "prefix", "Value": C.REPORT_UPLOAD_PREFIX}]}},
+    }]
+    s3.put_bucket_notification_configuration(Bucket=bucket, NotificationConfiguration=config)
+    print(f"  = s3://{bucket}/{C.REPORT_UPLOAD_PREFIX} -> {fn}")
+
+
 # ------------------------------------------------------------------- api
 def _all(fn, key, **kwargs):
     items, token = [], None
@@ -951,7 +984,7 @@ def cognito_summary():
 
 # ------------------------------------------------------------------ main
 STEPS = {"tables": ensure_tables, "buckets": ensure_buckets, "cognito": ensure_cognito,
-         "lambdas": ensure_lambdas, "schedule": ensure_schedule, "api": ensure_api}
+         "lambdas": ensure_lambdas, "triggers": ensure_triggers, "schedule": ensure_schedule, "api": ensure_api}
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
@@ -968,7 +1001,6 @@ if __name__ == "__main__":
         if step_name == "schedule" and args.no_schedule and not args.only:
             continue
         step()
-    # Phase 3: SNS topic, EventBridge rules, S3 event notification go here.
     print("Done. Outputs in infra/outputs.json")
     print(public_url_warning())
     if not args.only or args.only in ("cognito", "api"):

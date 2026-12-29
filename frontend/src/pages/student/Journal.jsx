@@ -7,8 +7,14 @@ import PageHeader from "../../components/ui/PageHeader";
 import Skeleton from "../../components/ui/Skeleton";
 import Toast from "../../components/ui/Toast";
 import { getUser } from "../../auth";
+import { getConventionDateRange } from "../../lib/conventionPeriod";
 import useInternshipStatus from "../../hooks/useInternshipStatus";
-import { getInternshipPeriod, getMyConvention, listMyJournals, putJournalEntry } from "../../services.js";
+import { getInternshipPeriod, getMyConvention } from "../../services.js";
+import {
+  getJournalErrorMessage,
+  listAllStudentJournals,
+  putJournalEntry,
+} from "../../services.journals";
 import ActionButton from "./parts/ActionButton";
 import ExportMenu from "./parts/ExportMenu";
 import RetryBanner from "./parts/RetryBanner";
@@ -87,9 +93,13 @@ export default function Journal() {
 
   const load = useCallback(() => {
     setData((value) => ({ ...value, loading: value.entries.length === 0, error: null }));
-    return Promise.all([listMyJournals(), getMyConvention(), getInternshipPeriod()])
+    return Promise.all([
+      listAllStudentJournals(getUser()?.userId),
+      getMyConvention(),
+      getInternshipPeriod(),
+    ])
       .then(([journals, convention, period]) =>
-        setData({ loading: false, error: null, entries: journals.items || [], convention, period }),
+        setData({ loading: false, error: null, entries: journals, convention, period }),
       )
       .catch((error) => setData((value) => ({ ...value, loading: false, error })));
   }, []);
@@ -99,9 +109,15 @@ export default function Journal() {
   }, [load]);
 
   const weeks = useMemo(() => {
+    const conventionPeriod =
+      data.convention?.state === "APPROVED"
+        ? getConventionDateRange(data.convention.values)
+        : null;
+    if (conventionPeriod)
+      return weeksBetween(conventionPeriod.startDate, conventionPeriod.endDate);
     if (!data.period?.startDate) return [currentWeek];
     return weeksBetween(new Date(`${data.period.startDate}T00:00:00`), today);
-  }, [data.period, today, currentWeek]);
+  }, [data.convention, data.period, today, currentWeek]);
 
   const entriesByWeek = useMemo(
     () => Object.fromEntries(data.entries.map((entry) => [entry.week, entry])),
@@ -189,12 +205,8 @@ export default function Journal() {
       setDraftSavedAt(null);
       setToast(wasChangeRequest ? "Entrée renvoyée à l’entreprise" : "Entrée enregistrée");
     } catch (error) {
-      setSaveError(
-        error?.status === 409
-          ? "Cette entrée a déjà été validée par l’entreprise : elle ne peut plus être modifiée."
-          : error?.message || "L’enregistrement a échoué. Réessayez.",
-      );
-      if (error?.status === 409) load();
+      setSaveError(getJournalErrorMessage(error));
+      if (error?.status === 409) void load();
     } finally {
       setSaving(false);
     }
@@ -290,7 +302,7 @@ export default function Journal() {
         {data.error && (
           <RetryBanner
             title="Le journal n’a pas pu être chargé"
-            message={data.error.message}
+            message={getJournalErrorMessage(data.error)}
             retrying={retrying}
             onRetry={() => {
               setRetrying(true);
@@ -438,7 +450,7 @@ export default function Journal() {
                     <div className={`${card} p-6`}>
                       <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
                         <div>
-                          <h2 className={sectionTitle}>Semaine {weekNumber(selected)}</h2>
+                          <h3 className={sectionTitle}>Semaine {weekNumber(selected)}</h3>
                           <p className="m-0 mt-1 text-[13px] text-[var(--muted)]">{formatWeekRange(selected)}</p>
                         </div>
                         <StateBadge state={weekState(selected, entry, drafts[selected], currentWeek)} />
@@ -559,6 +571,26 @@ export default function Journal() {
                                 Commentaire de l’entreprise
                               </p>
                               <blockquote className={quote}>{item.comment}</blockquote>
+                            </div>
+                          )}
+                          {item.changeHistory?.length > 0 && (
+                            <div className="mt-4">
+                              <p className="m-0 mb-1.5 text-[11px] font-semibold uppercase tracking-[0.08em] text-[var(--muted)]">
+                                Modifications précédentes
+                              </p>
+                              {item.changeHistory.map((change, index) => (
+                                <blockquote
+                                  className={`${quote} mb-2 last:mb-0`}
+                                  key={`${change.requestedAt}-${index}`}
+                                >
+                                  <p className="m-0">« {change.comment} »</p>
+                                  {change.resolvedAt && (
+                                    <p className="m-0 mt-1 text-[11px] text-[var(--muted)]">
+                                      Corrigée le {formatDate(change.resolvedAt)}
+                                    </p>
+                                  )}
+                                </blockquote>
+                              ))}
                             </div>
                           )}
                         </article>

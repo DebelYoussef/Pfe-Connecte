@@ -149,7 +149,7 @@
   gap: 16px;
 }
 
-.teacher-detail-card h2 {
+.teacher-detail-card h3 {
   margin: 0;
   font: 600 20px/1.2 var(--serif);
 }
@@ -217,7 +217,7 @@
   color: var(--primary);
 }
 
-.teacher-report-title h2 {
+.teacher-report-title h3 {
   color: var(--text);
 }
 

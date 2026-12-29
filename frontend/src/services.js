@@ -27,13 +27,6 @@ import {
   getDeadline as getRealDeadline,
 } from "./services.conventions";
 import {
-  canonicalStudentId,
-  listMockJournalEntries,
-  listMockJournalNotifications,
-  markMockJournalNotificationRead,
-  putMockJournalEntry,
-} from "./mock/journalStore";
-import {
   REAL as NOTIFICATIONS_REAL,
   listNotifications as listRealNotifications,
   markNotificationRead as markRealNotificationRead,
@@ -45,6 +38,18 @@ import {
   listTeachers as listRealTeachers,
   requestSupervision as requestRealSupervision,
 } from "./services.supervision";
+import {
+  REAL as REPORTS_REAL,
+  createReportUploadUrl as createRealReportUploadUrl,
+  getReportPdfUrl as getRealReportPdfUrl,
+  listAllMyReports,
+  listMyReports as listRealMyReports,
+} from "./services.reports";
+import {
+  REAL as JOURNALS_REAL,
+  listAllStudentJournals,
+  putJournalEntry as putRealJournalEntry,
+} from "./services.journals";
 
 // REAL/MOCK SWITCH. true = real API (src/api.js), false = the previous mock, per group.
 // Flip one group back to false if something breaks. Edit it here: the mock state below is built
@@ -60,7 +65,8 @@ const REAL = {
   notifications: NOTIFICATIONS_REAL.notifications,
   teachers: SUPERVISION_REAL.teachers,
   supervision: SUPERVISION_REAL.supervision,
-  reports: false,
+  journals: JOURNALS_REAL.journals,
+  reports: REPORTS_REAL.reports,
 };
 export { REAL };
 export const MOCK_SCENARIO = "supervised";
@@ -477,19 +483,15 @@ export async function requestSupervision(teacherId) {
   };
   return wait(mockSupervision);
 }
-let mockJournals = current().journals || [];
 export async function listMyJournals() {
   const user = getUser() || {};
-  const studentId = canonicalStudentId(user.userId, user.email);
-  return wait({ items: listMockJournalEntries(studentId), nextCursor: null });
+  const items = await listAllStudentJournals(user.userId);
+  return { items, nextCursor: null };
 }
 export async function putJournalEntry(week, content) {
-  const user = getUser() || {};
-  const studentId = canonicalStudentId(user.userId, user.email);
-  const studentName = [user.firstName, user.lastName].filter(Boolean).join(" ") || user.email || "Étudiant";
-  return wait(putMockJournalEntry(studentId, week, content, studentName));
+  return putRealJournalEntry(week, content);
 }
-// NOT IN API YET: internship dates. The mock starts five weeks before the current week.
+// NEEDS BACKEND: the API does not expose internship dates; preserve the current estimated week range.
 export async function getInternshipPeriod() {
   const today = new Date();
   const start = new Date(
@@ -499,29 +501,18 @@ export async function getInternshipPeriod() {
   );
   return wait({ startDate: start.toISOString().slice(0, 10), endDate: null });
 }
-// NEEDS BACKEND (reports): no reports Lambda is deployed; report operations must not use local fixtures.
-function reportsUnavailable() {
-  return {
-    status: 501,
-    code: "NEEDS_BACKEND",
-    message: "Le service des rapports n'est pas encore disponible.",
-    details: {},
-  };
-}
 export async function listMyReports() {
-  throw reportsUnavailable();
+  return listRealMyReports();
 }
 export async function getMyReport() {
-  throw reportsUnavailable();
+  const reports = await listAllMyReports();
+  return reports[0] || null;
 }
 export async function createReportUploadUrl() {
-  throw reportsUnavailable();
+  return createRealReportUploadUrl();
 }
-export async function getReportPdfUrl() {
-  throw reportsUnavailable();
-}
-export async function submitMockReport() {
-  throw reportsUnavailable();
+export async function getReportPdfUrl(studentId, version) {
+  return getRealReportPdfUrl(studentId, version);
 }
 const allMockNotifications = [
   {
@@ -578,6 +569,10 @@ export async function listNotifications({ limit = 20, cursor } = {}) {
     return listRealNotifications({ limit, cursor });
   }
   const user = getUser() || {};
+  const {
+    canonicalStudentId,
+    listMockJournalNotifications,
+  } = await import("./mock/journalStore");
   const studentId = canonicalStudentId(user.userId, user.email);
   const shared = listMockJournalNotifications("STUDENT", studentId);
   const combined = [...shared, ...mockNotifications.filter((item) =>
@@ -598,6 +593,9 @@ export async function markNotificationRead(id) {
     }
     return markRealNotificationRead(id);
   }
+  const { markMockJournalNotificationRead } = await import(
+    "./mock/journalStore"
+  );
   const shared = markMockJournalNotificationRead(id);
   if (shared) return wait(shared);
   mockNotifications = mockNotifications.map((item) =>
@@ -715,7 +713,6 @@ export async function uploadToPresignedPost(
   onProgress = () => {},
 ) {
   const { url, fields = {}, key = "" } = presigned;
-  if (key.startsWith("reports/")) throw reportsUnavailable();
   if (url.startsWith("/mock")) return mockUpload(key, file, onProgress);
   return new Promise((resolve, reject) => {
     const form = new FormData();

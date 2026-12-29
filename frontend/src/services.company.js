@@ -21,41 +21,39 @@ import {
   toConventionView,
 } from "./mock/conventionStore";
 import {
-  ensureMockJournalEntry,
-  listMockJournalEntries,
-  listMockJournalNotifications,
-  markMockJournalNotificationRead,
-  requestMockJournalChanges,
-  validateMockJournalEntry,
-} from "./mock/journalStore";
-import {
   REAL as NOTIFICATIONS_REAL,
   listNotifications as listRealNotifications,
   markNotificationRead as markRealNotificationRead,
   markAllRead as markAllRealNotificationsRead,
 } from "./services.notifications";
+import {
+  REAL as REPORTS_REAL,
+  getPendingReportCount,
+  getReportPdfUrl as getRealReportPdfUrl,
+  listReports as listRealReports,
+  reviewReport as reviewRealReport,
+} from "./services.reports";
+import {
+  REAL as JOURNALS_REAL,
+  listStudentJournals as listRealStudentJournals,
+  requestJournalChanges as requestRealJournalChanges,
+  validateJournalEntry as validateRealJournalEntry,
+} from "./services.journals";
 
 export const REAL = {
   me: true,
   offers: true,
   applications: true,
   conventions: CONVENTION_REAL.conventions,
-  journals: false,
-  reports: false,
+  journals: JOURNALS_REAL.journals,
+  reports: REPORTS_REAL.reports,
   notifications: NOTIFICATIONS_REAL.notifications,
   pdf: CONVENTION_REAL.pdf,
 };
 
-// NEEDS BACKEND (reports): no reports Lambda is deployed; do not use local report fixtures.
-function reportsUnavailable() {
-  return Object.assign(
-    new Error("Le service des rapports n'est pas encore disponible."),
-    { status: 501, code: "NEEDS_BACKEND" },
-  );
-}
-
 export const COMPANY_DATA_CHANGED_EVENT = "pfe:company-data-changed";
 export const COMPANY_APPLICATIONS_CHANGED_EVENT = "pfe:company-applications-changed";
+let companyJournalOverviewPromise = null;
 
 const WAIT_MS = 60;
 const OFFER_STATUSES = ["OPEN", "CLOSED", "FILLED"];
@@ -100,6 +98,7 @@ const PROFILE_EXTRA_KEYS = Object.keys(PROFILE_EXTRA_DEFAULTS);
 const profileExtrasKey = (userId) => `profile-extras-${userId}`;
 
 function notifyCompanyDataChanged() {
+  companyJournalOverviewPromise = null;
   if (typeof window !== "undefined") {
     window.dispatchEvent(new Event(COMPANY_DATA_CHANGED_EVENT));
   }
@@ -1521,14 +1520,103 @@ export async function simulateStudentConventionModification(
   return wait(toConventionView(updated));
 }
 
-export async function listMyReports({ status, limit = 100, cursor = null } = {}) {
-  void status;
-  void limit;
-  void cursor;
-  throw reportsUnavailable();
+export async function listMyReports({ limit = 100, cursor = null } = {}) {
+  return listRealReports({ scope: "all", limit, cursor });
+}
+
+async function loadCompanyInternJournalOverview() {
+  const companyId = currentCompanyId();
+  const conventions = [];
+  let cursor = null;
+  do {
+    const result = await listMyConventions({
+      state: "APPROVED",
+      limit: 100,
+      cursor,
+    });
+    conventions.push(...result.items);
+    cursor = result.nextCursor || null;
+  } while (cursor);
+
+  if (conventions.some((convention) => !convention.studentId))
+    throw fail(
+      502,
+      "UPSTREAM_ERROR",
+      "Une convention approuvée ne contient pas l’identifiant du stagiaire.",
+    );
+  const uniqueConventions = [
+    ...new Map(
+      conventions
+        .map((convention) => [convention.studentId, convention]),
+    ).values(),
+  ];
+  const interns = new Array(uniqueConventions.length);
+  let nextIndex = 0;
+  const workers = Array.from(
+    { length: Math.min(3, uniqueConventions.length) },
+    async () => {
+      while (nextIndex < uniqueConventions.length) {
+        const index = nextIndex++;
+        const convention = uniqueConventions[index];
+        const detail = await getRealConvention(convention.conventionId);
+        if (
+          !detail ||
+          detail.state !== "APPROVED" ||
+          detail.companyId !== companyId
+        )
+          throw fail(
+            409,
+            "CONFLICT",
+            "La convention du stagiaire n’est plus approuvée.",
+          );
+        const journalPage = await listRealStudentJournals(
+          convention.studentId,
+          { limit: 100 },
+        );
+        const journals = journalPage.items;
+        const periodValues = {
+          internshipStartDate: detail.values?.internshipStartDate,
+          internshipEndDate: detail.values?.internshipEndDate,
+        };
+        interns[index] = {
+          ...convention,
+          periodValues,
+          journals,
+          journalHasMore: Boolean(journalPage.nextCursor),
+          toValidateCount: journals.filter(
+            (entry) => entry.state === "SUBMITTED",
+          ).length,
+          validatedCount: journals.filter(
+            (entry) => entry.state === "VALIDATED",
+          ).length,
+          waitingCount: journals.filter(
+            (entry) => entry.state === "CHANGES_REQUESTED",
+          ).length,
+        };
+      }
+    },
+  );
+  await Promise.all(workers);
+  return interns;
+}
+
+function getCompanyInternJournalOverview() {
+  if (!companyJournalOverviewPromise)
+    companyJournalOverviewPromise = loadCompanyInternJournalOverview();
+  const request = companyJournalOverviewPromise;
+  return request.finally(() => {
+    if (companyJournalOverviewPromise === request)
+      companyJournalOverviewPromise = null;
+  });
 }
 
 export async function listMyInterns({ limit = 100, cursor = null } = {}) {
+  if (REAL.journals) {
+    return page(await getCompanyInternJournalOverview(), limit, cursor);
+  }
+  const { ensureMockJournalEntry, listMockJournalEntries } = await import(
+    "./mock/journalStore"
+  );
   const companyId = currentCompanyId();
   const store = storeFor(companyId);
   const items = store.interns.flatMap((intern) => {
@@ -1561,10 +1649,16 @@ export async function listMyInterns({ limit = 100, cursor = null } = {}) {
         (entry.state || (entry.validated ? "VALIDATED" : "SUBMITTED")) === "SUBMITTED",
       ).length,
       waitingCount: journals.filter((entry) => entry.state === "CHANGES_REQUESTED").length,
+      journalHasMore: false,
       totalWeeks: expectedWeeks.length,
       studentName: studentName(store, intern.studentId),
       offerTitle: offerFor(store, convention.offerId)?.title || "Offre indisponible",
       etab: student?.etab || convention.etab,
+      periodValues: {
+        internshipStartDate: convention.values?.internshipStartDate,
+        internshipEndDate: convention.values?.internshipEndDate,
+      },
+      journals,
       student: copy(student),
       convention: copy(convention),
     }];
@@ -1572,7 +1666,59 @@ export async function listMyInterns({ limit = 100, cursor = null } = {}) {
   return wait(page(items, limit, cursor));
 }
 
+export async function listAllMyInterns() {
+  if (REAL.journals) return getCompanyInternJournalOverview();
+  const items = [];
+  let cursor = null;
+  do {
+    const result = await listMyInterns({ limit: 100, cursor });
+    items.push(...result.items);
+    cursor = result.nextCursor || null;
+  } while (cursor);
+  return items;
+}
+
+export async function getCompanyInternJournalData(studentId) {
+  if (REAL.journals) {
+    const intern = (await getCompanyInternJournalOverview()).find(
+      (item) => item.studentId === studentId,
+    );
+    if (!intern)
+      throw fail(
+        403,
+        "FORBIDDEN",
+        "Ce stagiaire ne fait pas partie des stagiaires de votre entreprise.",
+      );
+    return intern;
+  }
+  const { items } = await listMyInterns({ limit: Number.MAX_SAFE_INTEGER });
+  const intern = items.find((item) => item.studentId === studentId);
+  if (!intern)
+    throw fail(
+      403,
+      "FORBIDDEN",
+      "Ce stagiaire ne fait pas partie des stagiaires de votre entreprise.",
+    );
+  return intern;
+}
+
 export async function listCompanyJournals({ studentId, limit = 100, cursor = null } = {}) {
+  if (REAL.journals) {
+    const interns = await getCompanyInternJournalOverview();
+    if (studentId && !interns.some((intern) => intern.studentId === studentId))
+      throw fail(
+        403,
+        "FORBIDDEN",
+        "Ce stagiaire ne fait pas partie des stagiaires de votre entreprise.",
+      );
+    const items = interns
+      .filter((intern) => !studentId || intern.studentId === studentId)
+      .flatMap((intern) => intern.journals)
+      .sort((left, right) =>
+        right.submittedAt.localeCompare(left.submittedAt),
+      );
+    return page(items, limit, cursor);
+  }
   const companyId = currentCompanyId();
   const store = storeFor(companyId);
   if (studentId) findCompanyIntern(store, companyId, studentId);
@@ -1606,13 +1752,11 @@ export async function listStudentJournals(
   { limit = 100, cursor = null } = {},
 ) {
   const companyId = currentCompanyId();
-  if (REAL.journals) {
-    const query = new URLSearchParams({ limit: String(limit) });
-    if (cursor) query.set("cursor", cursor);
-    return api(
-      `/v1/students/${encodeURIComponent(studentId)}/journals?${query.toString()}`,
-    );
-  }
+  if (REAL.journals)
+    return listRealStudentJournals(studentId, { limit, cursor });
+  const { ensureMockJournalEntry, listMockJournalEntries } = await import(
+    "./mock/journalStore"
+  );
   const store = storeFor(companyId);
   findCompanyIntern(store, companyId, studentId);
   const existing = store.journals.filter((entry) => entry.studentId === studentId);
@@ -1624,69 +1768,74 @@ export async function listStudentJournals(
 export async function validateJournalEntry(
   studentId,
   week,
-  { comment = "" } = {},
+  comment = "",
 ) {
   const companyId = currentCompanyId();
   if (REAL.journals) {
-    const value = String(comment ?? "");
-    const result = await api(
-      `/v1/journals/${encodeURIComponent(studentId)}/${encodeURIComponent(week)}/validate`,
-      { method: "POST", body: value.trim() ? { comment: value.trim() } : {} },
-    );
+    const result = await validateRealJournalEntry(studentId, week, comment);
     notifyCompanyDataChanged();
     return result;
   }
+  const {
+    ensureMockJournalEntry,
+    validateMockJournalEntry,
+  } = await import("./mock/journalStore");
   const store = storeFor(companyId);
   findCompanyIntern(store, companyId, studentId);
   const existing = store.journals.find((item) => item.studentId === studentId && item.week === week);
   if (existing) ensureMockJournalEntry(existing);
-  const entry = validateMockJournalEntry(studentId, week, comment, companyId);
+  const entry = validateMockJournalEntry(
+    studentId,
+    week,
+    String(comment ?? ""),
+    companyId,
+  );
   notifyCompanyDataChanged();
   window.dispatchEvent(new Event("pfe:mock-journals-changed"));
   return wait(copy(entry));
 }
 
-// NEEDS BACKEND: mock-only company action to request journal changes.
 export async function requestJournalChanges(
   studentId,
   week,
-  { comment = "" } = {},
+  comment = "",
 ) {
   const companyId = currentCompanyId();
   if (REAL.journals) {
-    throw fail(501, "NOT_IMPLEMENTED", "La demande de modification du journal n’est pas disponible dans l’API.");
+    const result = await requestRealJournalChanges(
+      studentId,
+      week,
+      comment,
+    );
+    notifyCompanyDataChanged();
+    return result;
   }
+  const {
+    ensureMockJournalEntry,
+    requestMockJournalChanges,
+  } = await import("./mock/journalStore");
   const store = storeFor(companyId);
   findCompanyIntern(store, companyId, studentId);
   const existing = store.journals.find((item) => item.studentId === studentId && item.week === week);
   if (existing) ensureMockJournalEntry(existing);
   const companyName = getUser()?.companyName || "L’entreprise";
-  const entry = requestMockJournalChanges(studentId, week, comment, companyName);
+  const entry = requestMockJournalChanges(
+    studentId,
+    week,
+    String(comment ?? ""),
+    companyName,
+  );
   notifyCompanyDataChanged();
   window.dispatchEvent(new Event("pfe:mock-journals-changed"));
   return wait(copy(entry));
 }
 
 export async function listReportsForReview({ limit = 100, cursor = null } = {}) {
-  void limit;
-  void cursor;
-  throw reportsUnavailable();
-}
-
-export async function listCompanyReportHistory(
-  studentId,
-  { limit = 100, cursor = null } = {},
-) {
-  void studentId;
-  void limit;
-  void cursor;
-  throw reportsUnavailable();
+  return listRealReports({ scope: "pending", limit, cursor });
 }
 
 export async function getReportPdfUrl(studentId, version) {
-  void studentId;
-  void version;
-  throw reportsUnavailable();
+  return getRealReportPdfUrl(studentId, version);
 }
 
 export async function reviewReport(
@@ -1694,29 +1843,14 @@ export async function reviewReport(
   version,
   { decision, comment = "" } = {},
 ) {
-  void studentId;
-  void version;
-  void decision;
-  void comment;
-  throw reportsUnavailable();
-}
-
-export async function simulateSupervisorReportDecision(
-  studentId,
-  version,
-  { decision, comment = "" } = {},
-) {
-  void studentId;
-  void version;
-  void decision;
-  void comment;
-  throw reportsUnavailable();
+  return reviewRealReport(studentId, version, { decision, comment });
 }
 
 export async function listCompanyNotifications({ limit = 100, cursor = null } = {}) {
   if (REAL.notifications) {
     return listRealNotifications({ limit, cursor });
   }
+  const { listMockJournalNotifications } = await import("./mock/journalStore");
   const store = storeFor();
   const shared = listMockJournalNotifications("COMPANY");
   const items = [...shared, ...store.notifications.filter((item) =>
@@ -1731,6 +1865,9 @@ export async function markCompanyNotificationRead(id) {
   if (REAL.notifications) {
     return markRealNotificationRead(id);
   }
+  const { markMockJournalNotificationRead } = await import(
+    "./mock/journalStore"
+  );
   const store = storeFor();
   const shared = markMockJournalNotificationRead(id);
   if (shared) return wait(copy(shared));
@@ -1764,13 +1901,8 @@ export function getCompanyConventionsToSignCount() {
   );
 }
 
-export function getCompanyReportsToReviewCount() {
-  const store = optionalStore();
-  const companyId = getUser()?.userId;
-  if (!store || !companyId) return 0;
-  return latestReportsForCompany(store, companyId).filter(
-    (report) => !report.companyDecision,
-  ).length;
+export async function getCompanyReportsToReviewCount() {
+  return getPendingReportCount();
 }
 
 export function getCompanyUnreadNotificationsCount() {

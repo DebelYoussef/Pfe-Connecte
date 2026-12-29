@@ -6,20 +6,24 @@ function decisionLabel(decision) {
 
 export default function ReportDecisionRow({ label, decision, comment }) {
   return (
-    <div className="teacher-detail-reviewer">
-      <div>
-        <strong>{label}</strong>
+    <div className="min-w-0 rounded-[4px] border border-[var(--border)] p-3">
+      <div className="flex items-center justify-between gap-2">
+        <strong className="text-[13px] text-[var(--text)]">{label}</strong>
         <span
           className={
             decision
-              ? "teacher-detail-decision"
-              : "teacher-detail-decision pending"
+              ? "text-xs text-[var(--primary)]"
+              : "text-xs text-[var(--muted)]"
           }
         >
           {decisionLabel(decision)}
         </span>
       </div>
-      {comment && <p>{comment}</p>}
+      {comment && (
+        <p className="mb-0 mt-2 text-xs leading-relaxed text-[var(--muted)]">
+          {comment}
+        </p>
+      )}
     </div>
   );
 }

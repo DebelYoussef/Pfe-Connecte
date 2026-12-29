@@ -14,8 +14,13 @@ import { getUser } from "../../auth";
 import ConfirmDialog from "../../components/ui/ConfirmDialog";
 import EmptyState from "../../components/ui/EmptyState";
 import Skeleton from "../../components/ui/Skeleton";
+import StatusBadge from "../../components/ui/StatusBadge";
 import Toast from "../../components/ui/Toast";
 import { useNotifications } from "../../context/NotificationsContext";
+import {
+  listAllReports,
+  REPORTS_CHANGED_EVENT,
+} from "../../services.reports";
 import {
   listMySupervisions,
   listTeacherStudents,
@@ -89,6 +94,13 @@ function formatDate(value) {
 
 const loadSupervisions = () => listMySupervisions();
 const loadStudents = () => listTeacherStudents();
+const loadReports = async () => {
+  const [pending, latest] = await Promise.all([
+    listAllReports({ scope: "pending" }),
+    listAllReports({ scope: "all" }),
+  ]);
+  return { items: { pending, latest } };
+};
 
 export default function TeacherDashboard() {
   const user = getUser() || {};
@@ -96,6 +108,7 @@ export default function TeacherDashboard() {
     user.firstName || user.email?.split("@")[0] || "";
   const supervisions = useZone(loadSupervisions);
   const students = useZone(loadStudents);
+  const reports = useZone(loadReports);
   const notifications = useNotifications();
   const [confirmation, setConfirmation] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -105,6 +118,18 @@ export default function TeacherDashboard() {
   const requests = supervisions.items.filter(
     (item) => item.status === "REQUESTED",
   );
+  const pendingReports = reports.items.pending || [];
+  const latestReports = reports.items.latest || [];
+  const validatedReports = latestReports.filter(
+    (report) => report.status === "VALIDATED",
+  );
+  useEffect(() => {
+    const refreshReports = () => void reports.reload();
+    window.addEventListener(REPORTS_CHANGED_EVENT, refreshReports);
+    return () =>
+      window.removeEventListener(REPORTS_CHANGED_EVENT, refreshReports);
+  }, [reports.reload]);
+
   async function confirmSupervisionResponse() {
     if (!confirmation) return;
     setBusy(true);
@@ -150,19 +175,19 @@ export default function TeacherDashboard() {
     },
     {
       label: "Rapports à examiner",
-      value: "—",
+      value: pendingReports.length,
       icon: FileText,
       to: "/teacher/rapports",
-      loading: false,
-      error: null,
+      loading: reports.loading,
+      error: reports.error,
     },
     {
       label: "Rapports validés",
-      value: "—",
+      value: validatedReports.length,
       icon: Check,
       to: "/teacher/rapports",
-      loading: false,
-      error: null,
+      loading: reports.loading,
+      error: reports.error,
     },
   ];
 
@@ -344,9 +369,38 @@ export default function TeacherDashboard() {
                 Voir tous <ChevronRight size={15} />
               </Link>
             </header>
-            <p className="px-5 py-4 text-sm text-[var(--muted)]" role="status">
-              Le service des rapports n'est pas encore disponible.
-            </p>
+            {reports.error ? (
+              <ZoneError error={reports.error} onRetry={reports.reload} />
+            ) : reports.loading ? (
+              <ZoneSkeleton />
+            ) : latestReports.length ? (
+              <ul>
+                {latestReports.slice(0, 4).map((report) => (
+                  <li key={`${report.studentId}-${report.version}`}>
+                    <Link
+                      className="teacher-dashboard-row-link"
+                      to={`/teacher/etudiants/${report.studentId}?tab=report`}
+                    >
+                      <span>
+                        {report.studentName && <strong>{report.studentName}</strong>}
+                        {(report.title || report.offerTitle) && (
+                          <small>{report.title || report.offerTitle}</small>
+                        )}
+                      </span>
+                      <span className="teacher-dashboard-row-end">
+                        <StatusBadge status={report.status} />
+                        <ArrowRight size={15} />
+                      </span>
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <EmptyState
+                title="Aucun rapport soumis"
+                message="Les rapports de vos étudiants apparaîtront ici."
+              />
+            )}
           </section>
         </div>
 
@@ -381,7 +435,11 @@ export default function TeacherDashboard() {
                 <li>
                   <Link to="/teacher/rapports">
                     <span><FileText size={17} />Rapports à examiner</span>
-                    <strong>—</strong>
+                    <strong>
+                      {reports.loading || reports.error
+                        ? "—"
+                        : pendingReports.length}
+                    </strong>
                   </Link>
                 </li>
                 <li>

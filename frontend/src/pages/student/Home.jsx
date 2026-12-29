@@ -8,13 +8,14 @@ import {
   FileText,
   Network,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import ErrorBanner, { getErrorBanner } from "../../components/ErrorBanner";
 import {
   getDeadline,
   getMe,
   getMyConvention,
+  getMyReport,
   getMySupervision,
   listMyApplications,
   listMyJournals,
@@ -23,6 +24,7 @@ import {
   STUDENT_RECOMMENDATIONS_REFRESHED_EVENT,
 } from "../../services";
 import { getUser } from "../../auth";
+import { REPORTS_CHANGED_EVENT } from "../../services.reports";
 
 const stepData = [
   {
@@ -97,6 +99,26 @@ function formatDate(date) {
 export default function Home() {
   const [data, setData] = useState(null);
   const [error, setError] = useState(null);
+  const [reportState, setReportState] = useState({
+    report: null,
+    loading: true,
+    error: null,
+  });
+  const loadReport = useCallback(async () => {
+    setReportState((current) => ({ ...current, loading: true, error: null }));
+    try {
+      const report = await getMyReport();
+      setReportState({ report, loading: false, error: null });
+      return report;
+    } catch (reportError) {
+      setReportState((current) => ({
+        ...current,
+        loading: false,
+        error: reportError,
+      }));
+      throw reportError;
+    }
+  }, []);
   const load = () =>
     Promise.all([
       getMe(),
@@ -135,6 +157,13 @@ export default function Home() {
     load();
   }, []);
   useEffect(() => {
+    const refreshReport = () => loadReport().catch(() => {});
+    refreshReport();
+    window.addEventListener(REPORTS_CHANGED_EVENT, refreshReport);
+    return () =>
+      window.removeEventListener(REPORTS_CHANGED_EVENT, refreshReport);
+  }, [loadReport]);
+  useEffect(() => {
     function onRecommendationsRefreshed(event) {
       const detail = event.detail;
       if (!detail) return;
@@ -168,7 +197,7 @@ export default function Home() {
       data.convention?.state === "APPROVED",
       ["ACCEPTED", "ASSIGNED"].includes(data.supervision?.status),
       data.journals.items.length > 0,
-      false,
+      reportState.report?.status === "VALIDATED",
     ];
     let current = done.findIndex((value) => !value);
     return stepData.map((step, index) => ({
@@ -176,7 +205,7 @@ export default function Home() {
       done: done[index],
       current: current === index,
     }));
-  }, [data]);
+  }, [data, reportState.report]);
   if (error) {
     const banner = getErrorBanner(error);
     return (
@@ -214,11 +243,25 @@ export default function Home() {
           to: "/student/journal",
         }
       : null,
+    reportState.report && reportState.report.status !== "VALIDATED"
+      ? {
+          tag: "Rapport",
+          text: "Suivre la validation de votre rapport",
+          to: "/student/rapport",
+        }
+      : null,
   ]
     .filter(Boolean)
     .slice(0, 4);
   return (
     <div className="home-dashboard">
+      {reportState.error && (
+        <ErrorBanner
+          title="Impossible de charger le rapport"
+          message={getErrorBanner(reportState.error).message}
+          onRetry={() => loadReport().catch(() => {})}
+        />
+      )}
       <section className="student-hero">
         <div className="hero-copy">
           <p className="eyebrow">

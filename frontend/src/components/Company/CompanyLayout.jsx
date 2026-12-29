@@ -12,8 +12,8 @@ import {
 import AppShell from "../layout/AppShell";
 import ErrorBanner from "../ErrorBanner";
 import {
-  getCompanyReportsToReviewCount,
-  listMyInterns,
+  COMPANY_DATA_CHANGED_EVENT,
+  listAllMyInterns,
   listCompanyNotifications,
   markCompanyNotificationRead,
   markAllNotificationsRead,
@@ -21,8 +21,18 @@ import {
 import { countCompanyConventionActions } from "../../lib/companyConventionSummary";
 import { notificationRouteMaps } from "../../lib/notificationRouting";
 import { CompanyDataProvider, useCompanyData } from "./CompanyDataContext";
+import {
+  getPendingReportCount,
+  REPORTS_CHANGED_EVENT,
+} from "../../services.reports";
+import { getJournalErrorMessage } from "../../services.journals";
 
-const navigation = (conventionsToProcess, journalCount, applicationCounts) => [
+const navigation = (
+  conventionsToProcess,
+  journalCount,
+  applicationCounts,
+  reportCount,
+) => [
   { to: "/company", label: "Accueil", icon: LayoutDashboard, end: true },
   { to: "/company/offres", label: "Mes offres", icon: BriefcaseBusiness },
   {
@@ -44,7 +54,7 @@ const navigation = (conventionsToProcess, journalCount, applicationCounts) => [
     to: "/company/rapports",
     label: "Rapports",
     icon: FileText,
-    badge: getCompanyReportsToReviewCount(),
+    badge: reportCount,
   },
   {
     to: "/company/notifications",
@@ -70,7 +80,10 @@ function CompanyLayoutContent() {
     refreshConventions,
   } = useCompanyData();
   const [conventionsToProcess, setConventionsToProcess] = useState(undefined);
-  const [journalCount, setJournalCount] = useState(0);
+  const [journalCount, setJournalCount] = useState(undefined);
+  const [journalError, setJournalError] = useState(null);
+  const [reportCount, setReportCount] = useState(undefined);
+  const [reportError, setReportError] = useState(null);
 
   useEffect(() => {
     setConventionsToProcess(
@@ -81,19 +94,58 @@ function CompanyLayoutContent() {
   }, [conventions, conventionsLoading]);
 
   useEffect(() => {
-    const refreshJournals = () => {
-      listMyInterns({ limit: 100 })
-      .then(({ items }) =>
-        setJournalCount(
-          items.reduce((total, intern) => total + (intern.toValidateCount || 0), 0),
-        ),
-      )
-      .catch(() => setJournalCount(0));
+    let active = true;
+    const refreshJournals = async () => {
+      try {
+        const interns = await listAllMyInterns();
+        if (active) {
+          if (interns.some((intern) => intern.journalHasMore)) {
+            // NEEDS BACKEND: an aggregate company journal-count endpoint is needed beyond the first page.
+            setJournalCount(undefined);
+            setJournalError({ code: "JOURNAL_COUNT_INCOMPLETE" });
+          } else {
+            setJournalCount(
+              interns.reduce((total, intern) => total + intern.toValidateCount, 0),
+            );
+            setJournalError(null);
+          }
+        }
+      } catch (error) {
+        if (active) {
+          setJournalCount(undefined);
+          setJournalError(error);
+        }
+      }
     };
-    refreshJournals();
-    window.addEventListener("pfe:mock-journals-changed", refreshJournals);
+    void refreshJournals();
+    window.addEventListener(COMPANY_DATA_CHANGED_EVENT, refreshJournals);
     return () => {
-      window.removeEventListener("pfe:mock-journals-changed", refreshJournals);
+      active = false;
+      window.removeEventListener(COMPANY_DATA_CHANGED_EVENT, refreshJournals);
+    };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const refreshReports = async () => {
+      try {
+        const count = await getPendingReportCount();
+        if (active) {
+          setReportCount(count);
+          setReportError(null);
+        }
+      } catch (error) {
+        if (active) {
+          setReportCount(undefined);
+          setReportError(error);
+        }
+      }
+    };
+    void refreshReports();
+    window.addEventListener(REPORTS_CHANGED_EVENT, refreshReports);
+    return () => {
+      active = false;
+      window.removeEventListener(REPORTS_CHANGED_EVENT, refreshReports);
     };
   }, []);
 
@@ -106,9 +158,28 @@ function CompanyLayoutContent() {
           onRetry={() => refreshConventions().catch(() => {})}
         />
       )}
+      {journalError && (
+        <ErrorBanner
+          title="Impossible de charger le nombre d’entrées à valider"
+          message={getJournalErrorMessage(journalError)}
+          onRetry={() => window.dispatchEvent(new Event(COMPANY_DATA_CHANGED_EVENT))}
+        />
+      )}
+      {reportError && (
+        <ErrorBanner
+          title="Impossible de charger le nombre de rapports à examiner"
+          message={reportError.message || "Veuillez réessayer."}
+          onRetry={() => window.dispatchEvent(new Event(REPORTS_CHANGED_EVENT))}
+        />
+      )}
       <AppShell
         roleLabel="Entreprise"
-        navItems={navigation(conventionsToProcess, journalCount, Object.keys(applicationCounts).length ? applicationCounts : null)}
+        navItems={navigation(
+          conventionsToProcess,
+          journalCount,
+          Object.keys(applicationCounts).length ? applicationCounts : null,
+          reportCount,
+        )}
         profilePath="/company/profil"
         notificationRouteMap={notificationRouteMaps.ENT}
         notificationService={notificationService}

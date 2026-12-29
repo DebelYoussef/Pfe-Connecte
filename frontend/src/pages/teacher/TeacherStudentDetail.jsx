@@ -1,14 +1,27 @@
 import { useCallback, useEffect, useState } from "react";
 import { ArrowLeft } from "lucide-react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
+import ErrorBanner from "../../components/ErrorBanner";
 import EmptyState from "../../components/ui/EmptyState";
+import ReportReviewDialog from "../../components/reports/ReportReviewDialog";
+import ReportVersionCard from "../../components/reports/ReportVersionCard";
 import Skeleton from "../../components/ui/Skeleton";
 import StatusBadge from "../../components/ui/StatusBadge";
 import {
   listMySupervisions,
-  listStudentJournals,
 } from "../../services.teacher";
-import { formatWeekRange, weekEnd, weekNumber } from "../student/parts/weeks";
+import {
+  getJournalErrorMessage,
+  listAllStudentJournals,
+} from "../../services.journals";
+import {
+  getReportErrorMessage,
+  getReportPdfUrl,
+  listAllReports,
+  reviewReport,
+} from "../../services.reports";
+import { buttonVariants } from "../student/parts/ui";
+import { formatWeekRange, weekNumber } from "../student/parts/weeks";
 import "./teacherStudentDetail.css";
 
 function formatDate(value) {
@@ -24,12 +37,8 @@ function formatDate(value) {
 
 function journalStatus(entry) {
   if (entry.state === "CHANGES_REQUESTED") return { code: "CHANGES_REQUESTED", label: "Modification demandée" };
-  if (entry.validated) return { code: "VALIDATED", label: "Validée" };
-  const due = weekEnd(entry.week);
-  due.setDate(due.getDate() + 7);
-  return new Date(entry.submittedAt) > due
-    ? { code: "PENDING", label: "En retard" }
-    : { code: "SUBMITTED", label: "Soumise" };
+  if (entry.state === "VALIDATED" || entry.validated) return { code: "VALIDATED", label: "Validée" };
+  return { code: "SUBMITTED", label: "Soumise" };
 }
 
 export default function TeacherStudentDetail() {
@@ -43,6 +52,17 @@ export default function TeacherStudentDetail() {
     student: null,
     journals: [],
   });
+  const [reportState, setReportState] = useState({
+    loading: false,
+    error: null,
+    report: null,
+    pending: false,
+  });
+  const [reviewTarget, setReviewTarget] = useState(null);
+  const [comment, setComment] = useState("");
+  const [reviewBusy, setReviewBusy] = useState(false);
+  const [actionError, setActionError] = useState(null);
+  const [downloading, setDownloading] = useState(false);
 
   const fetchData = useCallback(async () => {
     const { items: supervisions } = await listMySupervisions();
@@ -60,14 +80,38 @@ export default function TeacherStudentDetail() {
         journals: [],
       };
     }
-    const journals = await listStudentJournals(studentId);
+    const journals = await listAllStudentJournals(studentId);
     return {
       loading: false,
       error: null,
       forbidden: false,
       student,
-      journals: journals.items,
+      journals,
     };
+  }, [studentId]);
+
+  const loadReport = useCallback(async () => {
+    setReportState((current) => ({ ...current, loading: true, error: null }));
+    try {
+      const [latestReports, pendingReports] = await Promise.all([
+        listAllReports({ scope: "all" }),
+        listAllReports({ scope: "pending" }),
+      ]);
+      const report =
+        latestReports.find((item) => item.studentId === studentId) || null;
+      const pending = pendingReports.some(
+        (item) => item.studentId === studentId && !item.teacherDecision,
+      );
+      setReportState({ loading: false, error: null, report, pending });
+      return { report, pending };
+    } catch (error) {
+      setReportState((current) => ({
+        ...current,
+        loading: false,
+        error,
+      }));
+      throw error;
+    }
   }, [studentId]);
 
   const load = useCallback(async () => {
@@ -77,7 +121,7 @@ export default function TeacherStudentDetail() {
     } catch (error) {
       setData({
         loading: false,
-        error: error?.message || "Impossible de charger ce dossier.",
+        error: getJournalErrorMessage(error),
         forbidden: error?.status === 403,
         student: null,
         journals: [],
@@ -95,7 +139,7 @@ export default function TeacherStudentDetail() {
         if (active)
           setData({
             loading: false,
-            error: error?.message || "Impossible de charger ce dossier.",
+            error: getJournalErrorMessage(error),
             forbidden: error?.status === 403,
             student: null,
             journals: [],
@@ -105,6 +149,60 @@ export default function TeacherStudentDetail() {
       active = false;
     };
   }, [fetchData]);
+
+  useEffect(() => {
+    if (activeTab !== "report" || !data.student) return;
+    loadReport().catch(() => {});
+  }, [activeTab, data.student, loadReport]);
+
+  async function downloadReport(report) {
+    setDownloading(true);
+    const popup = window.open("about:blank", "_blank");
+    if (popup) popup.opener = null;
+    try {
+      const { url } = await getReportPdfUrl(report.studentId, report.version);
+      if (popup) popup.location.href = url;
+      else window.open(url, "_blank", "noopener,noreferrer");
+    } catch (error) {
+      popup?.close();
+      setActionError(error);
+    } finally {
+      setDownloading(false);
+    }
+  }
+
+  async function submitReview() {
+    if (!reviewTarget) return;
+    setReviewBusy(true);
+    setActionError(null);
+    try {
+      await reviewReport(reviewTarget.studentId, reviewTarget.version, {
+        decision: reviewTarget.decision,
+        comment,
+      });
+      setReviewTarget(null);
+      setComment("");
+      await loadReport();
+    } catch (error) {
+      if (error?.status === 409) {
+        try {
+          await loadReport();
+          setActionError({
+            localMessage:
+              "Ce rapport a déjà été traité ou remplacé. Les données ont été actualisées.",
+          });
+        } catch (refreshError) {
+          setActionError(refreshError);
+        }
+      } else {
+        setActionError(error);
+      }
+      setReviewTarget(null);
+      setComment("");
+    } finally {
+      setReviewBusy(false);
+    }
+  }
 
   return (
     <section className="teacher-student-detail student-page">
@@ -198,7 +296,7 @@ export default function TeacherStudentDetail() {
                       >
                         <header>
                           <div>
-                            <h2>Semaine {weekNumber(entry.week)}</h2>
+                            <h3>Semaine {weekNumber(entry.week)}</h3>
                             <p>{formatWeekRange(entry.week)}</p>
                           </div>
                           <StatusBadge status={state.code} label={state.label} />
@@ -218,6 +316,26 @@ export default function TeacherStudentDetail() {
                             <blockquote>{entry.comment}</blockquote>
                           </div>
                         )}
+                        {entry.changeRequest?.comment && (
+                          <div className="teacher-journal-comment">
+                            <span>Modification demandée par l’entreprise</span>
+                            <blockquote>{entry.changeRequest.comment}</blockquote>
+                          </div>
+                        )}
+                        {entry.changeHistory?.map((change, index) => (
+                          <div
+                            className="teacher-journal-comment"
+                            key={`${change.requestedAt}-${index}`}
+                          >
+                            <span>Modification précédente</span>
+                            <blockquote>
+                              {change.comment}
+                              {change.resolvedAt
+                                ? ` · Corrigée le ${formatDate(change.resolvedAt)}`
+                                : ""}
+                            </blockquote>
+                          </div>
+                        ))}
                       </article>
                     );
                   })}
@@ -235,14 +353,86 @@ export default function TeacherStudentDetail() {
               role="tabpanel"
               aria-label="Rapport"
             >
-              {/* NEEDS BACKEND (reports) */}
-              <p className="text-sm text-[var(--muted)]" role="status">
-                Le service des rapports n'est pas encore disponible.
-              </p>
+              {reportState.error && (
+                <ErrorBanner
+                  title="Impossible de charger le rapport"
+                  message={getReportErrorMessage(reportState.error)}
+                  onRetry={() => loadReport().catch(() => {})}
+                />
+              )}
+              {actionError && (
+                <ErrorBanner
+                  title="Action impossible"
+                  message={
+                    actionError.localMessage || getReportErrorMessage(actionError)
+                  }
+                  onClose={() => setActionError(null)}
+                />
+              )}
+              {reportState.loading ? (
+                <div className="teacher-detail-loading" aria-busy="true">
+                  <Skeleton />
+                </div>
+              ) : reportState.report ? (
+                <ReportVersionCard
+                  report={reportState.report}
+                  downloading={downloading}
+                  onDownload={() => void downloadReport(reportState.report)}
+                  actions={
+                    reportState.pending && !reportState.report.teacherDecision ? (
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          className={buttonVariants.secondary}
+                          onClick={() => {
+                            setComment("");
+                            setReviewTarget({
+                              ...reportState.report,
+                              decision: "CHANGES_REQUESTED",
+                            });
+                          }}
+                        >
+                          Demander des modifications
+                        </button>
+                        <button
+                          type="button"
+                          className={buttonVariants.primary}
+                          onClick={() => {
+                            setComment("");
+                            setReviewTarget({
+                              ...reportState.report,
+                              decision: "APPROVED",
+                            });
+                          }}
+                        >
+                          Approuver
+                        </button>
+                      </div>
+                    ) : null
+                  }
+                />
+              ) : (
+                <EmptyState
+                  title="Aucun rapport soumis"
+                  message="Le rapport de cet étudiant apparaîtra ici après son dépôt."
+                />
+              )}
             </section>
           )}
         </>
       )}
+      <ReportReviewDialog
+        open={Boolean(reviewTarget)}
+        decision={reviewTarget?.decision}
+        comment={comment}
+        onCommentChange={setComment}
+        busy={reviewBusy}
+        onCancel={() => {
+          setReviewTarget(null);
+          setComment("");
+        }}
+        onConfirm={() => void submitReview()}
+      />
 
     </section>
   );

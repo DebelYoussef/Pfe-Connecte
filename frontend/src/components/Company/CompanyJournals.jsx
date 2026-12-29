@@ -6,21 +6,13 @@ import ErrorBanner from "../ErrorBanner";
 import EmptyState from "../ui/EmptyState";
 import PageHeader from "../ui/PageHeader";
 import Skeleton from "../ui/Skeleton";
+import { getConventionDateRange } from "../../lib/conventionPeriod";
+import { weeksBetween } from "../../pages/student/parts/weeks";
 import {
   COMPANY_DATA_CHANGED_EVENT,
-  listMyInterns,
+  listAllMyInterns,
 } from "../../services.company";
-
-function formatDate(value) {
-  if (!value) return "Date non disponible";
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return "Date non disponible";
-  return new Intl.DateTimeFormat("fr-FR", {
-    day: "numeric",
-    month: "short",
-    year: "numeric",
-  }).format(date);
-}
+import { getJournalErrorMessage } from "../../services.journals";
 
 export default function CompanyJournals() {
   const [interns, setInterns] = useState([]);
@@ -33,8 +25,7 @@ export default function CompanyJournals() {
     setLoading(true);
     setError(null);
     try {
-      const { items } = await listMyInterns({ limit: 100 });
-      setInterns(items);
+      setInterns(await listAllMyInterns());
     } catch (loadError) {
       setError(loadError);
     } finally {
@@ -60,7 +51,10 @@ export default function CompanyJournals() {
       interns: interns.length,
       toValidate: interns.reduce((total, intern) => total + intern.toValidateCount, 0),
       validated: interns.reduce((total, intern) => total + intern.validatedCount, 0),
-      late: interns.reduce((total, intern) => total + intern.lateWeeks.length, 0),
+      changesRequested: interns.reduce(
+        (total, intern) => total + intern.waitingCount,
+        0,
+      ),
     }),
     [interns],
   );
@@ -69,7 +63,9 @@ export default function CompanyJournals() {
     const term = query.trim().toLocaleLowerCase("fr");
     return interns.filter((intern) => {
       const matchesTab = tab === "all" || intern.toValidateCount > 0;
-      const matchesQuery = intern.studentName.toLocaleLowerCase("fr").includes(term);
+      const matchesQuery = `${intern.studentName || ""} ${intern.studentId}`
+        .toLocaleLowerCase("fr")
+        .includes(term);
       return matchesTab && matchesQuery;
     });
   }, [interns, query, tab]);
@@ -85,7 +81,7 @@ export default function CompanyJournals() {
       {error && (
         <ErrorBanner
           title="Impossible de charger les journaux"
-          message={error.message || "Une erreur est survenue. Réessayez."}
+          message={getJournalErrorMessage(error)}
           onRetry={() => void load()}
         />
       )}
@@ -104,8 +100,11 @@ export default function CompanyJournals() {
             <CompanyMetricCard icon={Users} label="Stagiaires" value={stats.interns} tone="teal" />
             <CompanyMetricCard icon={PenLine} label="Entrées à valider" value={stats.toValidate} tone="gold" />
             <CompanyMetricCard icon={CheckCheck} label="Entrées validées" value={stats.validated} tone="green" />
-            <CompanyMetricCard icon={Clock} label="En retard" value={stats.late} tone="slate" />
+            <CompanyMetricCard icon={Clock} label="Modifications demandées" value={stats.changesRequested} tone="slate" />
           </div>
+          <p className="text-sm text-ink-soft">
+            Les compteurs reflètent les entrées chargées, jusqu’à 100 par stagiaire.
+          </p>
 
           <div className="company-journals-content flex flex-col gap-4">
             <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
@@ -154,17 +153,25 @@ export default function CompanyJournals() {
             {visible.length ? (
               <div className="company-intern-list">
                 {visible.map((intern) => {
-                  const totalWeeks = intern.totalWeeks;
-                  const progress = totalWeeks
+                  const totalEntries = intern.journals.length;
+                  const period = getConventionDateRange(intern.periodValues);
+                  const totalWeeks = period
+                    ? new Set([
+                        ...weeksBetween(period.startDate, period.endDate),
+                        ...intern.journals.map((entry) => entry.week),
+                      ]).size
+                    : totalEntries;
+                  const progress = totalEntries
                     ? Math.round((intern.validatedCount / totalWeeks) * 100)
                     : 0;
+                  const studentName = intern.studentName || intern.studentId;
                   return (
                     <article className="company-intern-row" key={intern.studentId}>
                       <div className="company-intern-identity">
-                        <CompanyAvatar name={intern.studentName} />
+                        <CompanyAvatar name={studentName} />
                         <div className="company-intern-copy">
                           <div className="company-intern-name-line">
-                            <h3 className="company-person-name">{intern.studentName}</h3>
+                            <h3 className="company-person-name">{studentName}</h3>
                             {intern.toValidateCount > 0 && (
                               <span className="company-count-pill">
                                 {intern.toValidateCount} à valider
@@ -176,25 +183,37 @@ export default function CompanyJournals() {
                               </span>
                             )}
                           </div>
-                          <p className="company-intern-offer">{intern.offerTitle}</p>
-                          <p className="company-intern-meta">
-                            Début du stage : {formatDate(intern.startDate)} · {intern.etab}
-                          </p>
+                          {intern.offerTitle && (
+                            <p className="company-intern-offer">{intern.offerTitle}</p>
+                          )}
+                          {intern.etab && (
+                            <p className="company-intern-meta">{intern.etab}</p>
+                          )}
                         </div>
                       </div>
                       <div className="company-intern-actions">
                         <div className="company-intern-progress">
-                          <div
-                            className="company-progress-track"
-                            role="progressbar"
-                            aria-label={`Semaines validées par ${intern.studentName}`}
-                            aria-valuemin="0"
-                            aria-valuemax={totalWeeks}
-                            aria-valuenow={intern.validatedCount}
-                          >
-                            <span style={{ width: `${progress}%` }} />
-                          </div>
-                          <span>{intern.validatedCount} / {totalWeeks} semaines validées</span>
+                          {totalEntries ? (
+                            <>
+                              <div
+                                className="company-progress-track"
+                                role="progressbar"
+                                aria-label={`Entrées validées par ${studentName}`}
+                                aria-valuemin="0"
+                                aria-valuemax={totalEntries}
+                                aria-valuenow={intern.validatedCount}
+                              >
+                                <span style={{ width: `${progress}%` }} />
+                              </div>
+                              <span>
+                                {period
+                                  ? `${intern.validatedCount} / ${totalWeeks} semaines validées`
+                                  : `${intern.validatedCount} / ${totalEntries} entrées chargées validées`}
+                              </span>
+                            </>
+                          ) : (
+                            <span>Aucune entrée enregistrée</span>
+                          )}
                         </div>
                         <Link
                           to={`/company/journaux/${encodeURIComponent(intern.studentId)}`}
