@@ -11,7 +11,11 @@ const HOMES = {
 
 export function saveSession({ token, user, loginMethod }) {
   localStorage.setItem(TOKEN_KEY, token);
-  localStorage.setItem(USER_KEY, JSON.stringify(user));
+  const persistedUser =
+    user && typeof user === "object" ? { ...user } : user;
+  if (persistedUser && typeof persistedUser === "object")
+    delete persistedUser.cv;
+  localStorage.setItem(USER_KEY, JSON.stringify(persistedUser));
   sessionStorage.removeItem("pendingGoogleProfile");
   if (loginMethod) localStorage.setItem("loginMethod", loginMethod);
   if (typeof window !== "undefined") {

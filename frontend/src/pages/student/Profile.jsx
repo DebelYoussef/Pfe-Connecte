@@ -1,6 +1,5 @@
 import {
   BriefcaseBusiness,
-  Camera,
   Check,
   ChevronDown,
   Download,
@@ -11,15 +10,15 @@ import {
   RefreshCw,
   Trash2,
 } from "lucide-react";
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import ErrorBanner, { getErrorBanner } from "../../components/ErrorBanner";
 import ConfirmDialog from "../../components/ui/ConfirmDialog";
 import PageHeader from "../../components/ui/PageHeader";
 import Skeleton from "../../components/ui/Skeleton";
 import Toast from "../../components/ui/Toast";
 import {
-  createAvatarUploadUrl,
   createCvUploadUrl,
+  confirmCvUpload,
   deleteMyCv,
   getCvDownloadUrl,
   getMe,
@@ -65,7 +64,6 @@ const LINKS = [
   { key: "github", label: "GitHub", icon: GitBranch, placeholder: "https://github.com/votre-pseudo", host: "github.com" },
   { key: "portfolio", label: "Portfolio", icon: Globe, placeholder: "https://votre-site.tn" },
 ];
-const AVATAR_MAX = 2 * 1024 * 1024;
 const CV_MAX = 5 * 1024 * 1024;
 const BIO_MAX = 500;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -194,15 +192,10 @@ export default function Profile() {
   const [recommendationRefreshError, setRecommendationRefreshError] = useState(null);
   const [toast, setToast] = useState("");
   const closeToast = useCallback(() => setToast(""), []);
-  const [avatarPreview, setAvatarPreview] = useState(null);
-  const [avatarBusy, setAvatarBusy] = useState(false);
-  const [avatarError, setAvatarError] = useState("");
   const [cvFile, setCvFile] = useState(null);
   const [cvProgress, setCvProgress] = useState(null);
   const [cvReplacing, setCvReplacing] = useState(false);
   const [confirmCvDelete, setConfirmCvDelete] = useState(false);
-  const avatarInputId = useId();
-  const avatarButtonRef = useRef(null);
 
   const load = useCallback(() => {
     setLoadError(null);
@@ -265,46 +258,6 @@ export default function Profile() {
     }
   }
 
-  async function changeAvatar(file) {
-    if (!file) return;
-    setAvatarError("");
-    if (!["image/jpeg", "image/png"].includes(file.type)) {
-      setAvatarError("Seules les images JPG ou PNG sont acceptées.");
-      return;
-    }
-    if (file.size > AVATAR_MAX) {
-      setAvatarError("Image trop volumineuse (2 Mo maximum).");
-      return;
-    }
-    const preview = URL.createObjectURL(file);
-    setAvatarPreview(preview);
-    setAvatarBusy(true);
-    try {
-      const presigned = await createAvatarUploadUrl();
-      await uploadToPresignedPost(presigned, file);
-      setMe(await getMe());
-      setToast("Photo mise à jour");
-    } catch (error) {
-      setAvatarPreview(null);
-      setAvatarError(error?.message || "La photo n’a pas pu être envoyée.");
-    } finally {
-      setAvatarBusy(false);
-    }
-  }
-
-  async function removeAvatar() {
-    setAvatarBusy(true);
-    try {
-      setMe(await updateMe({ avatarUrl: null }));
-      setAvatarPreview(null);
-      setToast("Photo supprimée");
-    } catch (error) {
-      setAvatarError(error?.message || "La photo n’a pas pu être supprimée.");
-    } finally {
-      setAvatarBusy(false);
-    }
-  }
-
   async function uploadCv() {
     if (!cvFile) return;
     setSaving((value) => ({ ...value, cv: true }));
@@ -313,6 +266,7 @@ export default function Profile() {
       setCvProgress(0);
       const presigned = await createCvUploadUrl();
       await uploadToPresignedPost(presigned, cvFile, setCvProgress);
+      await confirmCvUpload(cvFile.name);
       setMe(await getMe());
       setCvFile(null);
       setCvReplacing(false);
@@ -328,8 +282,7 @@ export default function Profile() {
   async function downloadCv() {
     try {
       const { url } = await getCvDownloadUrl();
-      if (url.startsWith("#")) setToast("Téléchargement simulé : aucun fichier de démonstration.");
-      else window.open(url, "_blank", "noopener,noreferrer");
+      window.open(url, "_blank", "noopener,noreferrer");
     } catch (error) {
       setErrors((value) => ({ ...value, cv: getErrorBanner(error) }));
     }
@@ -393,14 +346,12 @@ export default function Profile() {
       .map((value) => value[0])
       .join("")
       .toUpperCase() || (me.email || "?")[0].toUpperCase();
-  const avatar = avatarPreview || me.avatarUrl;
   const subtitle = ["Étudiant", specialtyLabel(me.specialty), me.etab].filter(Boolean).join(" · ");
 
   const checklist = [
-    { done: Boolean(me.avatarUrl), label: "Ajouter une photo", target: "profil-identite" },
     { done: Boolean(me.bio?.trim()), label: "Rédiger une présentation", target: "profil-presentation" },
     { done: (me.skills || []).length > 0, label: "Ajouter des compétences", target: "profil-competences" },
-    { done: Boolean(me.cvFileName || me.cvKey), label: "Déposer votre CV", target: "profil-cv" },
+    { done: Boolean(me.cv), label: "Déposer votre CV", target: "profil-cv" },
     { done: LINKS.some((link) => me.links?.[link.key]), label: "Ajouter un lien", target: "profil-liens" },
     { done: Boolean(me.gouvernorat), label: "Indiquer votre gouvernorat", target: "profil-parcours" },
     { done: Boolean(normalizeDepartment(me.department)), label: "Choisir votre département", target: "profil-parcours" },
@@ -414,7 +365,7 @@ export default function Profile() {
   const lastNameError = !identity.lastName.trim() ? "Le nom est obligatoire." : "";
   const contactError = identity.contactEmail && !EMAIL_RE.test(identity.contactEmail) ? "Saisissez une adresse e-mail valide." : "";
   const linkErrors = Object.fromEntries(LINKS.map((link) => [link.key, linkError(link, links[link.key])]));
-  const showCvDropzone = !(me.cvFileName || me.cvKey) || cvReplacing;
+  const showCvDropzone = !me.cv || cvReplacing;
 
   return (
     <section className="student-page">
@@ -429,54 +380,12 @@ export default function Profile() {
 
       <div className="grid items-start gap-6 lg:grid-cols-[300px_minmax(0,1fr)]">
         <aside id="profil-identite" className={`${card} flex flex-col items-center p-6 text-center lg:sticky lg:top-[100px]`}>
+          {/* NEEDS BACKEND (avatar) */}
           <div className="relative h-[120px] w-[120px] overflow-hidden rounded-[4px] border border-[var(--border)] bg-[color-mix(in_srgb,var(--primary)_10%,var(--surface))]">
-            {avatar ? (
-              <img src={avatar} alt={`Photo de ${fullName}`} className="h-full w-full object-cover" />
-            ) : (
-              <span className="grid h-full w-full place-items-center font-['Source_Serif_4',Georgia,serif] text-[38px] font-semibold text-[var(--primary)]">
-                {initials}
-              </span>
-            )}
-            {avatarBusy && (
-              <span className="absolute inset-0 grid place-items-center bg-[color-mix(in_srgb,var(--surface)_70%,transparent)] text-[12px] font-semibold text-[var(--primary)]">
-                Envoi…
-              </span>
-            )}
+            <span className="grid h-full w-full place-items-center font-['Source_Serif_4',Georgia,serif] text-[38px] font-semibold text-[var(--primary)]">
+              {initials}
+            </span>
           </div>
-          <input
-            id={avatarInputId}
-            type="file"
-            accept="image/jpeg,image/png"
-            className="sr-only"
-            tabIndex={-1}
-            onChange={(event) => {
-              changeAvatar(event.target.files?.[0]);
-              event.target.value = "";
-            }}
-          />
-          <div className="mt-3 flex items-center gap-4">
-            <button
-              ref={avatarButtonRef}
-              type="button"
-              className={linkButton}
-              disabled={avatarBusy}
-              onClick={() => document.getElementById(avatarInputId)?.click()}
-            >
-              <Camera size={13} aria-hidden="true" />
-              Changer la photo
-            </button>
-            {avatar && (
-              <button type="button" className={`${linkButton} text-[var(--danger)]!`} disabled={avatarBusy} onClick={removeAvatar}>
-                Supprimer
-              </button>
-            )}
-          </div>
-          <p className="m-0 mt-1 text-[11px] text-[var(--muted)]">JPG ou PNG, 2 Mo maximum</p>
-          {avatarError && (
-            <p role="alert" className={fieldError}>
-              {avatarError}
-            </p>
-          )}
 
           <h3 className={`${sectionTitle} mt-5`}>{fullName}</h3>
           <p className="m-0 mt-1 text-[13px] text-[var(--muted)]">{subtitle}</p>
@@ -738,17 +647,17 @@ export default function Profile() {
             onDismissError={() => setErrors((value) => ({ ...value, cv: null }))}
             onSave={showCvDropzone ? uploadCv : undefined}
           >
-            {(me.cvFileName || me.cvKey) && !cvReplacing && (
+            {me.cv && !cvReplacing && (
               <div className="flex flex-col gap-3 rounded-[4px] border border-[var(--border)] bg-[var(--bg)] px-4 py-3">
                 <div className="flex items-center gap-3">
                 <span className="grid h-10 w-10 place-items-center rounded-[4px] border border-[var(--border)] bg-[var(--surface)] text-[var(--danger)]">
                   <FileText size={18} aria-hidden="true" />
                 </span>
                 <div className="min-w-0 flex-1">
-                  <strong className="block truncate text-[13px] text-[var(--text)]">{me.cvFileName || "CV.pdf"}</strong>
-                  {me.cvSize && me.cvUploadedAt ? (
+                  <strong className="block truncate text-[13px] text-[var(--text)]">{me.cv.fileName}</strong>
+                  {me.cv.size && me.cv.uploadedAt ? (
                     <span className="text-[12px] text-[var(--muted)]">
-                      {formatBytes(me.cvSize)} · déposé le {formatDate(me.cvUploadedAt)}
+                      {formatBytes(me.cv.size)} · déposé le {formatDate(me.cv.uploadedAt)}
                     </span>
                   ) : (
                     <span className="text-[12px] text-[var(--muted)]">CV enregistré sur votre compte</span>
