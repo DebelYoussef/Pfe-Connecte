@@ -210,3 +210,38 @@ def test_student_gets_its_record_or_null(stack):
         supervision, "GET /v1/students/me/supervision",
         token=token_for("s1", "ETU", "ETAB1"))
     assert status == 200 and body["supervision"]["status"] == "DECLINED"
+
+
+@pytest.mark.parametrize("state", ["DRAFT", "SUBMITTED", "SIGNED_STUDENT", "SIGNED_COMPANY"])
+def test_assign_refuses_a_convention_that_is_not_approved(stack, state):
+    setup_people()
+    convention("s1", state=state)
+
+    status, error = call(
+        supervision, "POST /v1/supervision/{studentId}/assign",
+        {"teacherId": "ens1"}, token_for("resp1", "RESP", "ETAB1"),
+        path={"studentId": "s1"})
+
+    assert status == 409 and error["error"]["code"] == "CONFLICT"
+    assert read_item("supervisions", studentId="s1") is None
+    assert pending_notifications() == []
+
+
+def test_assign_checks_the_convention_state_inside_the_transaction(stack, monkeypatch):
+    setup_people()
+    stale = convention("s1")
+    convention("s1", state="DRAFT")  # reopened after the handler's read
+    reads = iter([stale])
+    real = supervision._get_convention
+    monkeypatch.setattr(supervision, "_get_convention",
+                        lambda cid: next(reads, None) or real(cid))
+
+    status, error = call(
+        supervision, "POST /v1/supervision/{studentId}/assign",
+        {"teacherId": "ens1"}, token_for("resp1", "RESP", "ETAB1"),
+        path={"studentId": "s1"})
+
+    assert status == 409 and error["error"]["code"] == "CONFLICT"
+    assert read_item("supervisions", studentId="s1") is None
+    assert read_item("conventions", conventionId="conv-s1")["noSupervisorEtab"] == "ETAB1"
+    assert pending_notifications() == []

@@ -17,6 +17,14 @@ DOMAIN_NOTIFICATION_DLQ_NAME = f"{DOMAIN_NOTIFICATION_QUEUE_NAME}-dlq"
 DOMAIN_NOTIFICATION_ALARM_PREFIX = f"{PREFIX}-domain-notifications"
 API_NAME = f"{PREFIX}-api"
 BUCKETS = ["reports", "conventions", "frontend"]
+# report-ingest: S3 trigger of the reports bucket (the prefix is common/report_store.UPLOAD_PREFIX).
+REPORT_INGEST_LAMBDA = "report-ingest"
+REPORT_INGEST_TIMEOUT = 60  # reads, hashes and copies up to 20 MB
+REPORT_UPLOAD_PREFIX = "uploads/"
+REPORT_TRIGGER_ID = f"{PREFIX}-report-uploads"
+REPORT_PERMISSION_ID = "s3-report-uploads"
+NOTIFICATION_ALARMS = tuple(f"{DOMAIN_NOTIFICATION_ALARM_PREFIX}-{suffix}" for suffix in (
+    "queue-visible", "dlq-visible", "worker-failures", "outbox-dispatch-failures"))
 # Tables with DynamoDB TTL on the attribute `ttl` (Reference: PENDING_SIGNUP records only).
 TTL_TABLES = ("Notifications", "Reference")
 
@@ -253,7 +261,7 @@ SCHEDULED_LAMBDAS = {name: spec for name, spec in _SCHEDULED.items()
                      if (ROOT / "lambdas" / name / "handler.py").is_file()}
 
 # Lambdas with no API route or schedule: triggered by events or invoked by another Lambda.
-_EVENT_ONLY = ["recommender", "domain_notification_worker"]
+_EVENT_ONLY = ["recommender", "domain_notification_worker", "report-ingest"]
 EVENT_LAMBDAS = [n for n in _EVENT_ONLY if (ROOT / "lambdas" / n / "handler.py").is_file()]
 
 # Every Lambda to package and deploy: with routes first, then the scheduled and event ones.
@@ -282,4 +290,6 @@ def lambda_memory(lambda_dir):
 
 
 def lambda_timeout(lambda_dir):
+    if lambda_dir == REPORT_INGEST_LAMBDA:
+        return REPORT_INGEST_TIMEOUT
     return SCHEDULED_LAMBDAS.get(lambda_dir, {}).get("timeout", LAMBDA_TIMEOUT)
