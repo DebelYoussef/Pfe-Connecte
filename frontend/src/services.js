@@ -169,17 +169,13 @@ let mockApplications = [...current().applications];
 const mockConvention = current().convention;
 let mockSupervision = current().supervision;
 // NOT IN API YET: profile extras the API does not store yet (kept in memory for the mock).
-// bio, contactEmail, avatarUrl, links, cvFileName, cvSize, cvUploadedAt (the API only stores cvKey).
+// bio, contactEmail, avatarUrl, links.
 let mockProfileExtras = {
   bio: "",
   contactEmail: "",
   avatarUrl: null,
   links: { linkedin: "", github: "", portfolio: "" },
-  cvFileName: null,
-  cvSize: null,
-  cvUploadedAt: null,
 };
-let mockCvBlob = null;
 async function mockGetMe() {
   // Real fields come from the logged-in user saved at sign-in (src/auth.js).
   const session = getUser() || {};
@@ -658,43 +654,33 @@ async function mockUpdateMe(partial) {
   mockProfileExtras = { ...mockProfileExtras, ...extraFields };
   return mockGetMe();
 }
+const cvApiUnavailable = () => ({
+  status: 501,
+  code: "NOT_IMPLEMENTED",
+  message: "Le service CV nécessite l’API réelle.",
+  details: {},
+});
+
 export async function createCvUploadUrl() {
-  if (REAL.me) {
-    return api("/v1/me/cv-upload-url", { method: "POST" });
-  }
-  return wait({
-    url: "/mock-cv-upload",
-    fields: {},
-    key: "cv/stu-1.pdf",
-    expiresIn: 300,
+  if (!REAL.me) throw cvApiUnavailable();
+  return api("/v1/me/cv-upload-url", { method: "POST" });
+}
+export async function confirmCvUpload(fileName) {
+  if (!REAL.me) throw cvApiUnavailable();
+  return api("/v1/me/cv/confirm", {
+    method: "POST",
+    body: { fileName },
   });
 }
-// NOT IN API YET: download link for the student's own CV.
+
 export async function getCvDownloadUrl() {
-  if (REAL.me) {
-    // NEEDS BACKEND: the contract has no endpoint to download or expose the student's stored CV.
-    return wait({
-      url: "#cv",
-      expiresIn: 300,
-    });
-  }
-  return wait({
-    url: mockCvBlob ? URL.createObjectURL(mockCvBlob) : "#cv",
-    expiresIn: 300,
-  });
+  if (!REAL.me) throw cvApiUnavailable();
+  return api("/v1/me/cv-url");
 }
-// NOT IN API YET: removing the CV.
+
 export async function deleteMyCv() {
-  if (REAL.me) {
-    throw {
-      status: 501,
-      code: "NOT_IMPLEMENTED",
-      message: "La suppression du CV n’est pas disponible dans l’API.",
-      details: {},
-    };
-  }
-  mockCvBlob = null;
-  patchProfileExtras({ cvFileName: null, cvSize: null, cvUploadedAt: null });
+  if (!REAL.me) throw cvApiUnavailable();
+  await api("/v1/me/cv", { method: "DELETE" });
   return getMe();
 }
 export async function createAvatarUploadUrl() {
@@ -753,15 +739,6 @@ function mockUpload(key, file, onProgress) {
       onProgress(progress);
       if (progress < 100) return;
       clearInterval(timer);
-      if (key.startsWith("cv/")) {
-        mockCvBlob = file;
-        // NOT IN API YET: cvFileName, cvSize, cvUploadedAt (the API only stores cvKey).
-        patchProfileExtras({
-          cvFileName: file.name,
-          cvSize: file.size,
-          cvUploadedAt: new Date().toISOString(),
-        });
-      }
       if (key.startsWith("avatar/")) {
         // NOT IN API YET: avatarUrl.
         patchProfileExtras({ avatarUrl: URL.createObjectURL(file) });
@@ -799,16 +776,13 @@ const sessionExpired = () => ({
 });
 
 // ---- Profile extras ---------------------------------------------------------
-// NOT IN API YET: bio, contactEmail, avatarUrl, links, cvFileName, cvSize, cvUploadedAt.
+// NOT IN API YET: bio, contactEmail, avatarUrl, links.
 // Stored in localStorage under profile-extras-{userId} and merged back by getMe().
 const EXTRA_DEFAULTS = {
   bio: "",
   contactEmail: "",
   avatarUrl: null,
   links: { linkedin: "", github: "", portfolio: "" },
-  cvFileName: null,
-  cvSize: null,
-  cvUploadedAt: null,
 };
 const EXTRA_KEYS = Object.keys(EXTRA_DEFAULTS);
 const extrasKey = (userId) => `profile-extras-${userId}`;
@@ -856,7 +830,7 @@ function patchExtras(userId, patch) {
   }
 }
 
-// Used by the mocked CV / avatar uploads so they keep working while REAL.me is on.
+// Used by mocked profile extras while REAL.me is on.
 function patchProfileExtras(patch) {
   if (REAL.me) return patchExtras(getUser()?.userId ?? "unknown", patch);
   mockProfileExtras = { ...mockProfileExtras, ...patch };
@@ -868,6 +842,7 @@ function syncSession(real, extras) {
   if (!token) return;
   const session = getUser();
   const next = { ...(session || {}), ...real, avatarUrl: extras.avatarUrl };
+  delete next.cv;
   if (JSON.stringify(next) !== JSON.stringify(session)) saveSession({ token, user: next });
 }
 
