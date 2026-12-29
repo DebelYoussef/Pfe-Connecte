@@ -1,7 +1,7 @@
 """Idempotent deploy. Safe to run twice.
 
   python infra/deploy.py                  # everything
-  python infra/deploy.py --only tables    # tables|buckets|cognito|lambdas|triggers|schedule|api
+  python infra/deploy.py --only tables    # tables|buckets|cognito|lambdas|triggers|schedule|api|monitoring
   python infra/deploy.py --no-schedule    # skips all schedules; outbox notifications will not dispatch
 """
 import argparse
@@ -16,6 +16,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 
 import build_layer
 import config as C
+import monitoring
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 OUTPUTS = ROOT / "infra" / "outputs.json"
@@ -955,6 +956,44 @@ def ensure_schedule():
             print(MANUAL_HINT.format(fn=fn))
 
 
+# ------------------------------------------------------------ monitoring
+def _unless_denied(what, call):
+    """Run one CloudWatch or API call. Denied: warn and return None. Other errors are raised."""
+    try:
+        return call()
+    except ClientError as err:
+        if not is_denied(err):
+            raise
+        print(f"  ! {what} denied ({err.response['Error']['Code']}); deploy continues.")
+        return None
+
+
+def find_api_id():
+    gw = aws("apigatewayv2")
+    return next((a["ApiId"] for a in _all(gw.get_apis, "Items") if a["Name"] == C.API_NAME), None)
+
+
+def ensure_monitoring():
+    """Dashboard and alarms. put_dashboard and put_metric_alarm overwrite by name: idempotent."""
+    print("Monitoring")
+    cloudwatch = aws("cloudwatch")
+    api_id = _unless_denied("reading the API", find_api_id)
+    if not api_id:
+        print("  ! API not found: no API widgets or 5xx alarm. Run --only api, then monitoring.")
+    body = monitoring.dashboard_body(ACCOUNT, api_id)
+    if _unless_denied(f"dashboard {C.DASHBOARD_NAME}", lambda: cloudwatch.put_dashboard(
+            DashboardName=C.DASHBOARD_NAME, DashboardBody=body)) is not None:
+        count = monitoring.listed_metrics(body)
+        print(f"  = dashboard {C.DASHBOARD_NAME} ({count} listed metrics)")
+        if count > 50:
+            print("  ! more than 50 metrics: outside the free tier, about $3 per month")
+    for alarm in monitoring.alarms(api_id):
+        name = alarm["AlarmName"]
+        if _unless_denied(f"alarm {name}",
+                          lambda: cloudwatch.put_metric_alarm(**alarm)) is not None:
+            print(f"  = alarm {name} (no actions)")
+
+
 def public_url_warning():
     url = C.public_app_url()
     text = (f"WARNING: the QR code of the final PDF points to {url}/verify/<conventionId>. "
@@ -984,7 +1023,8 @@ def cognito_summary():
 
 # ------------------------------------------------------------------ main
 STEPS = {"tables": ensure_tables, "buckets": ensure_buckets, "cognito": ensure_cognito,
-         "lambdas": ensure_lambdas, "triggers": ensure_triggers, "schedule": ensure_schedule, "api": ensure_api}
+         "lambdas": ensure_lambdas, "triggers": ensure_triggers, "schedule": ensure_schedule, "api": ensure_api,
+         "monitoring": ensure_monitoring}
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()

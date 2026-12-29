@@ -6,3 +6,5 @@ pyyaml
 # tests only; Lambda gets them from the layer
 reportlab==5.0.1
 pillow==12.2.0
+# tests only: moto needs it to mock API Gateway (test_monitoring)
+openapi-spec-validator
