@@ -2,6 +2,7 @@ import { Navigate, Route, Routes } from "react-router-dom";
 import CompleteProfile from "./components/CompleteProfile";
 import CompanyHome from "./components/Company/CompanyHome";
 import CompanyApplications from "./components/Company/CompanyApplications";
+import CompanyCandidateProfile from "./components/Company/CompanyCandidateProfile";
 import CompanyConvention from "./components/Company/CompanyConvention";
 import CompanyConventions from "./components/Company/CompanyConventions";
 import CompanyJournalDetail from "./components/Company/CompanyJournalDetail";
@@ -126,6 +127,10 @@ export default function App() {
         <Route
           path="candidatures"
           element={<CompanyApplications />}
+        />
+        <Route
+          path="candidatures/:offerId/:studentId"
+          element={<CompanyCandidateProfile />}
         />
         <Route
           path="conventions"
