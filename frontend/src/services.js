@@ -27,13 +27,6 @@ import {
   getDeadline as getRealDeadline,
 } from "./services.conventions";
 import {
-  canonicalStudentId,
-  listMockJournalEntries,
-  listMockJournalNotifications,
-  markMockJournalNotificationRead,
-  putMockJournalEntry,
-} from "./mock/journalStore";
-import {
   REAL as NOTIFICATIONS_REAL,
   listNotifications as listRealNotifications,
   markNotificationRead as markRealNotificationRead,
@@ -52,6 +45,11 @@ import {
   listAllMyReports,
   listMyReports as listRealMyReports,
 } from "./services.reports";
+import {
+  REAL as JOURNALS_REAL,
+  listAllStudentJournals,
+  putJournalEntry as putRealJournalEntry,
+} from "./services.journals";
 
 // REAL/MOCK SWITCH. true = real API (src/api.js), false = the previous mock, per group.
 // Flip one group back to false if something breaks. Edit it here: the mock state below is built
@@ -67,6 +65,7 @@ const REAL = {
   notifications: NOTIFICATIONS_REAL.notifications,
   teachers: SUPERVISION_REAL.teachers,
   supervision: SUPERVISION_REAL.supervision,
+  journals: JOURNALS_REAL.journals,
   reports: REPORTS_REAL.reports,
 };
 export { REAL };
@@ -484,19 +483,15 @@ export async function requestSupervision(teacherId) {
   };
   return wait(mockSupervision);
 }
-let mockJournals = current().journals || [];
 export async function listMyJournals() {
   const user = getUser() || {};
-  const studentId = canonicalStudentId(user.userId, user.email);
-  return wait({ items: listMockJournalEntries(studentId), nextCursor: null });
+  const items = await listAllStudentJournals(user.userId);
+  return { items, nextCursor: null };
 }
 export async function putJournalEntry(week, content) {
-  const user = getUser() || {};
-  const studentId = canonicalStudentId(user.userId, user.email);
-  const studentName = [user.firstName, user.lastName].filter(Boolean).join(" ") || user.email || "Étudiant";
-  return wait(putMockJournalEntry(studentId, week, content, studentName));
+  return putRealJournalEntry(week, content);
 }
-// NOT IN API YET: internship dates. The mock starts five weeks before the current week.
+// NEEDS BACKEND: the API does not expose internship dates; preserve the current estimated week range.
 export async function getInternshipPeriod() {
   const today = new Date();
   const start = new Date(
@@ -574,6 +569,10 @@ export async function listNotifications({ limit = 20, cursor } = {}) {
     return listRealNotifications({ limit, cursor });
   }
   const user = getUser() || {};
+  const {
+    canonicalStudentId,
+    listMockJournalNotifications,
+  } = await import("./mock/journalStore");
   const studentId = canonicalStudentId(user.userId, user.email);
   const shared = listMockJournalNotifications("STUDENT", studentId);
   const combined = [...shared, ...mockNotifications.filter((item) =>
@@ -594,6 +593,9 @@ export async function markNotificationRead(id) {
     }
     return markRealNotificationRead(id);
   }
+  const { markMockJournalNotificationRead } = await import(
+    "./mock/journalStore"
+  );
   const shared = markMockJournalNotificationRead(id);
   if (shared) return wait(shared);
   mockNotifications = mockNotifications.map((item) =>

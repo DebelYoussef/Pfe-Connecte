@@ -10,11 +10,11 @@ import StatusBadge from "../ui/StatusBadge";
 import Toast from "../ui/Toast";
 import {
   COMPANY_DATA_CHANGED_EVENT,
-  listMyInterns,
-  listStudentJournals,
+  getCompanyInternJournalData,
   validateJournalEntry,
   requestJournalChanges,
 } from "../../services.company";
+import { getJournalErrorMessage } from "../../services.journals";
 import { formatWeekRange, isoWeek } from "../../pages/student/parts/weeks";
 
 function formatDate(value) {
@@ -30,7 +30,7 @@ function formatDate(value) {
 
 function weekStatus(week, entry, currentWeek) {
   if (entry?.state === "CHANGES_REQUESTED") return { code: "CHANGES_REQUESTED", label: "Modification demandée" };
-  if (entry?.validated) return { code: "VALIDATED", label: "Validée" };
+  if (entry?.state === "VALIDATED" || entry?.validated) return { code: "VALIDATED", label: "Validée" };
   if (entry) return { code: "SUBMITTED", label: "Soumise" };
   if (week < currentWeek) return { code: "PENDING", label: "En retard" };
   return { code: "DRAFT", label: "À rédiger" };
@@ -53,22 +53,9 @@ export default function CompanyJournalDetail() {
     setLoading(true);
     setLoadError(null);
     try {
-      const [internResult, journalResult] = await Promise.all([
-        listMyInterns({ limit: 100 }),
-        listStudentJournals(studentId, { limit: 100 }),
-      ]);
-      const found = internResult.items.find(
-        (item) => item.studentId === studentId,
-      );
-      if (!found) {
-        const forbidden = new Error(
-          "Ce stagiaire ne fait pas partie de votre entreprise.",
-        );
-        forbidden.status = 403;
-        throw forbidden;
-      }
+      const found = await getCompanyInternJournalData(studentId);
       setIntern(found);
-      setEntries(journalResult.items);
+      setEntries(found.journals);
     } catch (error) {
       setLoadError(error);
       setIntern(null);
@@ -96,21 +83,17 @@ export default function CompanyJournalDetail() {
     [entries],
   );
   const currentWeek = isoWeek(new Date());
+  // NEEDS BACKEND: a convention-period endpoint is required to enumerate weeks without entries.
   const expectedWeeks = useMemo(
     () =>
-      [...new Set([...(intern?.expectedWeeks || []), ...entries.map((item) => item.week)])]
+      [...new Set([currentWeek, ...entries.map((item) => item.week)])]
         .sort((a, b) => b.localeCompare(a)),
-    [intern, entries],
+    [currentWeek, entries],
   );
-  const noEntryForTwoWeeks = useMemo(() => {
-    const recentPastWeeks = expectedWeeks
-      .filter((week) => week < currentWeek)
-      .slice(0, 2);
-    return (
-      recentPastWeeks.length === 2 &&
-      recentPastWeeks.every((week) => !entryByWeek.has(week))
-    );
-  }, [currentWeek, entryByWeek, expectedWeeks]);
+  const studentName = intern?.studentName || intern?.studentId || "";
+  const internContext = [intern?.offerTitle, intern?.etab]
+    .filter(Boolean)
+    .join(" · ");
 
   async function submitValidation() {
     if (!selectedEntry) return;
@@ -120,45 +103,43 @@ export default function CompanyJournalDetail() {
       await validateJournalEntry(
         studentId,
         selectedEntry.week,
-        { comment },
+        comment,
       );
       setSelectedEntry(null);
       setComment("");
+      await load();
       setToast("L’entrée de journal a été validée.");
     } catch (error) {
       if (error?.status === 409) {
+        setSelectedEntry(null);
+        setComment("");
         await load();
-        setActionError(
-          "Cette entrée a déjà été validée. La liste a été actualisée.",
-        );
-      } else {
-        setActionError(
-          error?.message || "L’entrée n’a pas pu être validée.",
-        );
       }
+      setActionError(getJournalErrorMessage(error));
+    } finally {
+      setBusy(false);
+    }
+  }
 
-      async function submitChangeRequest() {
-        if (!selectedEntry) return;
-        const value = comment.trim();
-        if (!value) return;
-        setBusy(true);
-        setActionError("");
-        try {
-          await requestJournalChanges(studentId, selectedEntry.week, { comment: value });
-          setSelectedEntry(null);
-          setComment("");
-          setToast("La modification a été demandée.");
-        } catch (error) {
-          if (error?.status === 409) {
-            await load();
-            setActionError("Cette entrée a changé d’état. La liste a été actualisée.");
-          } else {
-            setActionError(error?.message || "La demande de modification n’a pas pu être envoyée.");
-          }
-        } finally {
-          setBusy(false);
-        }
+  async function submitChangeRequest() {
+    if (!selectedEntry) return;
+    const value = comment.trim();
+    if (!value) return;
+    setBusy(true);
+    setActionError("");
+    try {
+      await requestJournalChanges(studentId, selectedEntry.week, value);
+      setSelectedEntry(null);
+      setComment("");
+      await load();
+      setToast("La modification a été demandée.");
+    } catch (error) {
+      if (error?.status === 409) {
+        setSelectedEntry(null);
+        setComment("");
+        await load();
       }
+      setActionError(getJournalErrorMessage(error));
     } finally {
       setBusy(false);
     }
@@ -198,10 +179,7 @@ export default function CompanyJournalDetail() {
                 ? "Stagiaire introuvable (404)"
                 : "Impossible de charger le journal"
           }
-          message={
-            loadError.message ||
-            "Une erreur est survenue pendant le chargement du journal."
-          }
+          message={getJournalErrorMessage(loadError)}
           onRetry={() => void load()}
         />
       )}
@@ -215,19 +193,15 @@ export default function CompanyJournalDetail() {
       ) : loadError ? null : intern ? (
         <>
           <header className="company-journal-detail-header">
-            <CompanyAvatar name={intern.studentName} />
+            <CompanyAvatar name={studentName} />
             <div className="min-w-0">
               <p className="company-eyebrow">Journal de stage</p>
-              <span className="company-person-name">{intern.studentName}</span>
-              <p className="company-intern-meta">{intern.offerTitle} · {intern.etab}</p>
+              <span className="company-person-name">{studentName}</span>
+              {internContext && (
+                <p className="company-intern-meta">{internContext}</p>
+              )}
             </div>
           </header>
-
-          {noEntryForTwoWeeks && (
-            <div className="rounded border border-accent-ink/30 bg-accent-tint p-4 text-sm text-accent-ink" role="status">
-              Aucune entrée depuis 2 semaines pour ce stagiaire.
-            </div>
-          )}
 
           {expectedWeeks.length ? (
             <ol className="company-week-list">
@@ -270,6 +244,24 @@ export default function CompanyJournalDetail() {
                             <p className="mt-2 italic">« {entry.changeRequest.comment} »</p>
                             <p className="mt-2 text-sm font-medium">En attente de l’étudiant</p>
                           </blockquote>
+                        )}
+                        {entry.changeHistory?.length > 0 && (
+                          <div className="mt-3">
+                            <p className="text-sm font-semibold">Modifications précédentes</p>
+                            {entry.changeHistory.map((change, index) => (
+                              <blockquote
+                                className="company-entry-change-request"
+                                key={`${change.requestedAt}-${index}`}
+                              >
+                                <p>« {change.comment} »</p>
+                                {change.resolvedAt && (
+                                  <p className="mt-2 text-sm">
+                                    Corrigée le {formatDate(change.resolvedAt)}
+                                  </p>
+                                )}
+                              </blockquote>
+                            ))}
+                          </div>
                         )}
                         {(entry.state || (entry.validated ? "VALIDATED" : "SUBMITTED")) === "SUBMITTED" && (
                           <div className="company-entry-actions">

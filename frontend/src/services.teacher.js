@@ -3,9 +3,9 @@ import { getToken, getUser, saveSession } from "./auth";
 import { isoWeek, weekEnd } from "./pages/student/parts/weeks";
 import { getMe, updateMe } from "./services";
 import {
-  ensureMockJournalEntry,
-  listMockJournalEntries,
-} from "./mock/journalStore";
+  REAL as JOURNALS_REAL,
+  listAllStudentJournals,
+} from "./services.journals";
 import {
   REAL as NOTIFICATIONS_REAL,
   listNotifications as listRealNotifications,
@@ -29,7 +29,7 @@ export const REAL = {
   me: true,
   expertise: true,
   supervisions: SUPERVISION_REAL.supervision,
-  journals: true,
+  journals: JOURNALS_REAL.journals,
   reports: REPORTS_REAL.reports,
   reportPdf: REPORTS_REAL.reports,
   notifications: NOTIFICATIONS_REAL.notifications,
@@ -667,19 +667,14 @@ export async function respondToSupervision(studentId, decision) {
 
 export async function listStudentJournals(studentId) {
   if (REAL.journals) {
-    const items = [];
-    let cursor;
-    do {
-      const query = new URLSearchParams({ limit: "100" });
-      if (cursor) query.set("cursor", cursor);
-      const page = await api(
-        `/v1/students/${encodeURIComponent(studentId)}/journals?${query}`,
-      );
-      items.push(...page.items);
-      cursor = page.nextCursor || null;
-    } while (cursor);
-    return { items, nextCursor: null };
+    return {
+      items: await listAllStudentJournals(studentId),
+      nextCursor: null,
+    };
   }
+  const { ensureMockJournalEntry, listMockJournalEntries } = await import(
+    "./mock/journalStore"
+  );
   const supervision = store.supervisions.find(
     (item) =>
       item.studentId === studentId &&

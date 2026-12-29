@@ -15,9 +15,8 @@ import EmptyState from "../../components/ui/EmptyState";
 import Skeleton from "../../components/ui/Skeleton";
 import StatusBadge from "../../components/ui/StatusBadge";
 import {
-  listCompanyJournals,
   listCompanyNotifications,
-  listMyInterns,
+  listAllMyInterns,
 } from "../../services.company";
 import {
   listAllReports,
@@ -32,7 +31,7 @@ import {
 const notificationRoutes = {
   APPLICATION: (id) => `/company/candidatures?offer=${encodeURIComponent(id)}`,
   CONVENTION: (id) => `/company/conventions/${encodeURIComponent(id)}`,
-  JOURNAL: (id) => `/company/journaux/${encodeURIComponent(id)}`,
+  JOURNAL: () => "/company/journaux",
   REPORT: () => "/company/rapports",
   OFFER: (id) => `/company/offres/${encodeURIComponent(id)}`,
 };
@@ -111,12 +110,17 @@ export default function CompanyHome() {
     setLoading(true);
     setError(null);
     try {
-      const [journals, interns, notifications] = await Promise.all([
-        listCompanyJournals({ limit: 100 }),
-        listMyInterns({ limit: 100 }),
+      const [interns, notifications] = await Promise.all([
+        listAllMyInterns(),
         listCompanyNotifications({ limit: 100 }),
       ]);
-      setData({ journals: journals.items, interns: interns.items, notifications: notifications.items });
+      setData({
+        journals: interns.flatMap((intern) => intern.journals),
+        journalCountAvailable: interns.every(
+          (intern) => !intern.journalHasMore,
+        ),
+        notifications: notifications.items,
+      });
     } catch (loadError) {
       setError(loadError);
     } finally {
@@ -165,8 +169,9 @@ export default function CompanyHome() {
         getCompanyConventionAction(convention, user.userId),
       ),
     );
-    const journalsToReview = data.journals.filter((journal) => !journal.validated);
-    const lateWeeks = data.interns.flatMap((intern) => intern.lateWeeks || []);
+    const journalsToReview = data.journals.filter(
+      (journal) => journal.state === "SUBMITTED",
+    );
     return {
       conventionActions,
       conventionActionCount: countCompanyConventionActions(
@@ -174,7 +179,7 @@ export default function CompanyHome() {
         user.userId,
       ),
       journalsToReview,
-      lateWeeks,
+      journalCountAvailable: data.journalCountAvailable,
       recentNotifications: [...data.notifications]
         .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
         .slice(0, 5),
@@ -216,7 +221,7 @@ export default function CompanyHome() {
       {error && (
         <ErrorBanner
           title="Impossible de charger le tableau de bord"
-          message={error.message || "Veuillez réessayer."}
+          message="Certains éléments du tableau de bord n’ont pas pu être chargés. Vérifiez votre connexion puis réessayez."
           onRetry={retry}
         />
       )}
@@ -338,7 +343,7 @@ export default function CompanyHome() {
               <ul className="company-task-list">
                 <li><Link to="/company/candidatures"><FileCheck2 size={17} aria-hidden="true" /><span>Voir les candidatures</span></Link></li>
                 <li><Link to="/company/conventions"><FileSignature size={17} aria-hidden="true" /><span>Conventions</span><strong>{derived?.conventionActionCount ?? 0}</strong></Link></li>
-                <li><Link to="/company/journaux"><BookOpen size={17} aria-hidden="true" /><span>Journaux</span><strong>{(derived?.journalsToReview.length ?? 0) + (derived?.lateWeeks.length ?? 0)}</strong></Link></li>
+                <li><Link to="/company/journaux"><BookOpen size={17} aria-hidden="true" /><span>Journaux</span><strong>{derived?.journalCountAvailable ? derived.journalsToReview.length : "—"}</strong></Link></li>
                 <li><Link to="/company/rapports"><FileText size={17} aria-hidden="true" /><span>Rapports</span><strong>{reportsState.loading || reportsState.error ? "—" : reportsState.items.length}</strong></Link></li>
               </ul>
             )}

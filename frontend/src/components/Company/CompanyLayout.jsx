@@ -12,7 +12,8 @@ import {
 import AppShell from "../layout/AppShell";
 import ErrorBanner from "../ErrorBanner";
 import {
-  listMyInterns,
+  COMPANY_DATA_CHANGED_EVENT,
+  listAllMyInterns,
   listCompanyNotifications,
   markCompanyNotificationRead,
   markAllNotificationsRead,
@@ -24,6 +25,7 @@ import {
   getPendingReportCount,
   REPORTS_CHANGED_EVENT,
 } from "../../services.reports";
+import { getJournalErrorMessage } from "../../services.journals";
 
 const navigation = (
   conventionsToProcess,
@@ -78,7 +80,8 @@ function CompanyLayoutContent() {
     refreshConventions,
   } = useCompanyData();
   const [conventionsToProcess, setConventionsToProcess] = useState(undefined);
-  const [journalCount, setJournalCount] = useState(0);
+  const [journalCount, setJournalCount] = useState(undefined);
+  const [journalError, setJournalError] = useState(null);
   const [reportCount, setReportCount] = useState(undefined);
   const [reportError, setReportError] = useState(null);
 
@@ -91,19 +94,34 @@ function CompanyLayoutContent() {
   }, [conventions, conventionsLoading]);
 
   useEffect(() => {
-    const refreshJournals = () => {
-      listMyInterns({ limit: 100 })
-      .then(({ items }) =>
-        setJournalCount(
-          items.reduce((total, intern) => total + (intern.toValidateCount || 0), 0),
-        ),
-      )
-      .catch(() => setJournalCount(0));
+    let active = true;
+    const refreshJournals = async () => {
+      try {
+        const interns = await listAllMyInterns();
+        if (active) {
+          if (interns.some((intern) => intern.journalHasMore)) {
+            // NEEDS BACKEND: an aggregate company journal-count endpoint is needed beyond the first page.
+            setJournalCount(undefined);
+            setJournalError({ code: "JOURNAL_COUNT_INCOMPLETE" });
+          } else {
+            setJournalCount(
+              interns.reduce((total, intern) => total + intern.toValidateCount, 0),
+            );
+            setJournalError(null);
+          }
+        }
+      } catch (error) {
+        if (active) {
+          setJournalCount(undefined);
+          setJournalError(error);
+        }
+      }
     };
-    refreshJournals();
-    window.addEventListener("pfe:mock-journals-changed", refreshJournals);
+    void refreshJournals();
+    window.addEventListener(COMPANY_DATA_CHANGED_EVENT, refreshJournals);
     return () => {
-      window.removeEventListener("pfe:mock-journals-changed", refreshJournals);
+      active = false;
+      window.removeEventListener(COMPANY_DATA_CHANGED_EVENT, refreshJournals);
     };
   }, []);
 
@@ -138,6 +156,13 @@ function CompanyLayoutContent() {
           title="Impossible de charger le compteur des conventions"
           message={conventionsError.message || "Veuillez réessayer."}
           onRetry={() => refreshConventions().catch(() => {})}
+        />
+      )}
+      {journalError && (
+        <ErrorBanner
+          title="Impossible de charger le nombre d’entrées à valider"
+          message={getJournalErrorMessage(journalError)}
+          onRetry={() => window.dispatchEvent(new Event(COMPANY_DATA_CHANGED_EVENT))}
         />
       )}
       {reportError && (

@@ -9,8 +9,11 @@ import Skeleton from "../../components/ui/Skeleton";
 import StatusBadge from "../../components/ui/StatusBadge";
 import {
   listMySupervisions,
-  listStudentJournals,
 } from "../../services.teacher";
+import {
+  getJournalErrorMessage,
+  listAllStudentJournals,
+} from "../../services.journals";
 import {
   getReportErrorMessage,
   getReportPdfUrl,
@@ -18,7 +21,7 @@ import {
   reviewReport,
 } from "../../services.reports";
 import { buttonVariants } from "../student/parts/ui";
-import { formatWeekRange, weekEnd, weekNumber } from "../student/parts/weeks";
+import { formatWeekRange, weekNumber } from "../student/parts/weeks";
 import "./teacherStudentDetail.css";
 
 function formatDate(value) {
@@ -34,12 +37,8 @@ function formatDate(value) {
 
 function journalStatus(entry) {
   if (entry.state === "CHANGES_REQUESTED") return { code: "CHANGES_REQUESTED", label: "Modification demandée" };
-  if (entry.validated) return { code: "VALIDATED", label: "Validée" };
-  const due = weekEnd(entry.week);
-  due.setDate(due.getDate() + 7);
-  return new Date(entry.submittedAt) > due
-    ? { code: "PENDING", label: "En retard" }
-    : { code: "SUBMITTED", label: "Soumise" };
+  if (entry.state === "VALIDATED" || entry.validated) return { code: "VALIDATED", label: "Validée" };
+  return { code: "SUBMITTED", label: "Soumise" };
 }
 
 export default function TeacherStudentDetail() {
@@ -81,13 +80,13 @@ export default function TeacherStudentDetail() {
         journals: [],
       };
     }
-    const journals = await listStudentJournals(studentId);
+    const journals = await listAllStudentJournals(studentId);
     return {
       loading: false,
       error: null,
       forbidden: false,
       student,
-      journals: journals.items,
+      journals,
     };
   }, [studentId]);
 
@@ -122,7 +121,7 @@ export default function TeacherStudentDetail() {
     } catch (error) {
       setData({
         loading: false,
-        error: error?.message || "Impossible de charger ce dossier.",
+        error: getJournalErrorMessage(error),
         forbidden: error?.status === 403,
         student: null,
         journals: [],
@@ -140,7 +139,7 @@ export default function TeacherStudentDetail() {
         if (active)
           setData({
             loading: false,
-            error: error?.message || "Impossible de charger ce dossier.",
+            error: getJournalErrorMessage(error),
             forbidden: error?.status === 403,
             student: null,
             journals: [],
@@ -297,7 +296,7 @@ export default function TeacherStudentDetail() {
                       >
                         <header>
                           <div>
-                            <h2>Semaine {weekNumber(entry.week)}</h2>
+                            <h3>Semaine {weekNumber(entry.week)}</h3>
                             <p>{formatWeekRange(entry.week)}</p>
                           </div>
                           <StatusBadge status={state.code} label={state.label} />
@@ -317,6 +316,26 @@ export default function TeacherStudentDetail() {
                             <blockquote>{entry.comment}</blockquote>
                           </div>
                         )}
+                        {entry.changeRequest?.comment && (
+                          <div className="teacher-journal-comment">
+                            <span>Modification demandée par l’entreprise</span>
+                            <blockquote>{entry.changeRequest.comment}</blockquote>
+                          </div>
+                        )}
+                        {entry.changeHistory?.map((change, index) => (
+                          <div
+                            className="teacher-journal-comment"
+                            key={`${change.requestedAt}-${index}`}
+                          >
+                            <span>Modification précédente</span>
+                            <blockquote>
+                              {change.comment}
+                              {change.resolvedAt
+                                ? ` · Corrigée le ${formatDate(change.resolvedAt)}`
+                                : ""}
+                            </blockquote>
+                          </div>
+                        ))}
                       </article>
                     );
                   })}
