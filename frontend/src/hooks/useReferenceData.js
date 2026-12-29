@@ -45,7 +45,11 @@ export function invalidateReferenceData() {
   cache.specialties.clear();
 }
 
-export default function useReferenceData({ etab = "", department = "" } = {}) {
+export default function useReferenceData({
+  etab = "",
+  department = "",
+  enabled = true,
+} = {}) {
   const [institutions, setInstitutions] = useState(cache.institutions || []);
   const [departments, setDepartments] = useState(
     etab ? cache.departments.get(etab) || [] : [],
@@ -59,6 +63,14 @@ export default function useReferenceData({ etab = "", department = "" } = {}) {
 
   useEffect(() => {
     let active = true;
+    if (!enabled) {
+      setLoading(false);
+      setError(null);
+      return () => {
+        active = false;
+      };
+    }
+
     async function load() {
       setLoading(true);
       setError(null);
@@ -82,7 +94,7 @@ export default function useReferenceData({ etab = "", department = "" } = {}) {
     return () => {
       active = false;
     };
-  }, [etab, department, retryKey]);
+  }, [etab, department, retryKey, enabled]);
 
   const getDepartments = useCallback((institutionId) => loadDepartments(institutionId), []);
   const getSpecialties = useCallback((departmentId) => loadSpecialties(departmentId), []);

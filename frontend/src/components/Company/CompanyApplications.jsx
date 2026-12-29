@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { CalendarDays, Search } from "lucide-react";
-import ErrorBanner from "../../components/ErrorBanner";
+import { CalendarDays, FileText, Search, User } from "lucide-react";
+import ErrorBanner, { getErrorBanner } from "../../components/ErrorBanner";
 import ConfirmDialog from "../../components/ui/ConfirmDialog";
 import EmptyState from "../../components/ui/EmptyState";
 import PageHeader from "../../components/ui/PageHeader";
@@ -9,7 +9,11 @@ import Skeleton from "../../components/ui/Skeleton";
 import StatusBadge from "../../components/ui/StatusBadge";
 import Toast from "../../components/ui/Toast";
 import Tooltip from "../../components/ui/Tooltip";
-import { actOnApplication, listOfferApplications } from "../../services.company";
+import {
+  actOnApplication,
+  getCandidateCvUrl,
+  listOfferApplications,
+} from "../../services.company";
 import { useCompanyData } from "./CompanyDataContext";
 
 const APPLICATION_STATUSES = [
@@ -105,6 +109,8 @@ export default function CompanyApplications() {
   const [dialog, setDialog] = useState(null);
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState("");
+  const [cvError, setCvError] = useState(null);
+  const [openingCvFor, setOpeningCvFor] = useState("");
 
   useEffect(() => {
     document.title = "Candidatures · PFE Connect";
@@ -221,6 +227,30 @@ export default function CompanyApplications() {
     }
   }
 
+  async function openCandidateCv(application) {
+    const downloadWindow = window.open("about:blank", "_blank");
+    if (downloadWindow) downloadWindow.opener = null;
+    setCvError(null);
+    setOpeningCvFor(application.studentId);
+    try {
+      const { url } = await getCandidateCvUrl(
+        application.offerId,
+        application.studentId,
+      );
+      if (downloadWindow) downloadWindow.location.href = url;
+      else window.open(url, "_blank", "noopener,noreferrer");
+    } catch (downloadError) {
+      downloadWindow?.close();
+      if (downloadError?.status === 404) {
+        setToast("CV non disponible");
+      } else {
+        setCvError({ error: downloadError, application });
+      }
+    } finally {
+      setOpeningCvFor("");
+    }
+  }
+
   async function runAction(application, action) {
     if (busy) return;
     setBusy(true);
@@ -282,6 +312,14 @@ export default function CompanyApplications() {
           }
           message={error.message || "Veuillez réessayer."}
           onRetry={retry}
+        />
+      )}
+      {cvError && (
+        <ErrorBanner
+          title={getErrorBanner(cvError.error).title}
+          message={getErrorBanner(cvError.error).message}
+          onRetry={() => void openCandidateCv(cvError.application)}
+          onClose={() => setCvError(null)}
         />
       )}
 
@@ -429,20 +467,16 @@ export default function CompanyApplications() {
                       </span>
                       <div className="company-applicant-name">
                         <h3>{application.studentName}</h3>
-                        {/* NEEDS BACKEND (student name, specialty, skills and CV in application responses) */}
                       </div>
                       <StatusBadge status={application.status} />
                     </div>
 
                     <div className="company-applicant-meta">
-                      {/* NEEDS BACKEND (student name, specialty, skills and CV in application responses) */}
                       <span>
                         <CalendarDays size={14} aria-hidden="true" />
                         Candidature envoyée le {formatDate(application.createdAt)}
                       </span>
                     </div>
-
-                    {/* NEEDS BACKEND (student name, specialty, skills and CV in application responses) */}
 
                     <div
                       className={`company-application-progress${isRejected ? " rejected" : ""}`}
@@ -470,19 +504,43 @@ export default function CompanyApplications() {
                     </div>
 
                     <div className="company-applicant-actions">
-                      {/* NEEDS BACKEND (student name, specialty, skills and CV in application responses) */}
-                      <Tooltip content="CV non disponible">
-                        <span>
-                          <button
-                            className="company-button-disabled"
-                            type="button"
-                            disabled
-                            title="CV non disponible"
-                          >
-                            CV
-                          </button>
-                        </span>
-                      </Tooltip>
+                      <Link
+                        className="company-secondary-button"
+                        to={`/company/candidatures/${encodeURIComponent(application.offerId)}/${encodeURIComponent(application.studentId)}`}
+                      >
+                        <User size={15} aria-hidden="true" />
+                        Voir le profil
+                      </Link>
+                      {application.cvAvailable === true ? (
+                        <button
+                          className="company-secondary-button"
+                          type="button"
+                          disabled={openingCvFor === application.studentId}
+                          title={
+                            openingCvFor === application.studentId
+                              ? "Ouverture du CV…"
+                              : undefined
+                          }
+                          onClick={() => void openCandidateCv(application)}
+                        >
+                          <FileText size={15} aria-hidden="true" />
+                          CV
+                        </button>
+                      ) : (
+                        <Tooltip content="Le candidat n'a pas déposé de CV">
+                          <span>
+                            <button
+                              className="company-secondary-button"
+                              type="button"
+                              disabled
+                              title="Le candidat n'a pas déposé de CV"
+                            >
+                              <FileText size={15} aria-hidden="true" />
+                              CV
+                            </button>
+                          </span>
+                        </Tooltip>
+                      )}
 
                       {application.status === "VIEWED" && (
                         <button

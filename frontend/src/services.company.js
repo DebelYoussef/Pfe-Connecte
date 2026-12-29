@@ -1244,6 +1244,32 @@ export function getLoadedOfferApplications(offerId) {
     return cache?.loaded ? [...cache.items.values()] : null;
 }
 
+export async function getCandidateProfile(offerId, studentId) {
+  if (!REAL.applications)
+    throw fail(
+      501,
+      "NOT_IMPLEMENTED",
+      "Le profil du candidat nécessite l’API réelle.",
+    );
+  currentCompanyId();
+  return api(
+    `/v1/applications/${encodeURIComponent(offerId)}/${encodeURIComponent(studentId)}/profile`,
+  );
+}
+
+export async function getCandidateCvUrl(offerId, studentId) {
+  if (!REAL.applications)
+    throw fail(
+      501,
+      "NOT_IMPLEMENTED",
+      "Le téléchargement du CV nécessite l’API réelle.",
+    );
+  currentCompanyId();
+  return api(
+    `/v1/applications/${encodeURIComponent(offerId)}/${encodeURIComponent(studentId)}/cv-url`,
+  );
+}
+
 const COMPANY_ACTION_TARGETS = {
   in_progress: {
     status: "IN_PROGRESS",
