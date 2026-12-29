@@ -7,6 +7,7 @@ import PageHeader from "../../components/ui/PageHeader";
 import Skeleton from "../../components/ui/Skeleton";
 import Toast from "../../components/ui/Toast";
 import { getUser } from "../../auth";
+import { getConventionDateRange } from "../../lib/conventionPeriod";
 import useInternshipStatus from "../../hooks/useInternshipStatus";
 import { getInternshipPeriod, getMyConvention } from "../../services.js";
 import {
@@ -108,9 +109,15 @@ export default function Journal() {
   }, [load]);
 
   const weeks = useMemo(() => {
+    const conventionPeriod =
+      data.convention?.state === "APPROVED"
+        ? getConventionDateRange(data.convention.values)
+        : null;
+    if (conventionPeriod)
+      return weeksBetween(conventionPeriod.startDate, conventionPeriod.endDate);
     if (!data.period?.startDate) return [currentWeek];
     return weeksBetween(new Date(`${data.period.startDate}T00:00:00`), today);
-  }, [data.period, today, currentWeek]);
+  }, [data.convention, data.period, today, currentWeek]);
 
   const entriesByWeek = useMemo(
     () => Object.fromEntries(data.entries.map((entry) => [entry.week, entry])),

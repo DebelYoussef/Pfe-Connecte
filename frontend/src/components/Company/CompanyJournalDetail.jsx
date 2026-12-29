@@ -8,6 +8,7 @@ import EmptyState from "../ui/EmptyState";
 import Skeleton from "../ui/Skeleton";
 import StatusBadge from "../ui/StatusBadge";
 import Toast from "../ui/Toast";
+import { getConventionDateRange } from "../../lib/conventionPeriod";
 import {
   COMPANY_DATA_CHANGED_EVENT,
   getCompanyInternJournalData,
@@ -15,7 +16,11 @@ import {
   requestJournalChanges,
 } from "../../services.company";
 import { getJournalErrorMessage } from "../../services.journals";
-import { formatWeekRange, isoWeek } from "../../pages/student/parts/weeks";
+import {
+  formatWeekRange,
+  isoWeek,
+  weeksBetween,
+} from "../../pages/student/parts/weeks";
 
 function formatDate(value) {
   if (!value) return "";
@@ -83,12 +88,25 @@ export default function CompanyJournalDetail() {
     [entries],
   );
   const currentWeek = isoWeek(new Date());
-  // NEEDS BACKEND: a convention-period endpoint is required to enumerate weeks without entries.
+  const conventionPeriod = useMemo(
+    () => getConventionDateRange(intern?.periodValues),
+    [intern],
+  );
   const expectedWeeks = useMemo(
     () =>
-      [...new Set([currentWeek, ...entries.map((item) => item.week)])]
+      [
+        ...new Set([
+          ...(conventionPeriod
+            ? weeksBetween(
+                conventionPeriod.startDate,
+                conventionPeriod.endDate,
+              )
+            : [currentWeek]),
+          ...entries.map((item) => item.week),
+        ]),
+      ]
         .sort((a, b) => b.localeCompare(a)),
-    [currentWeek, entries],
+    [conventionPeriod, currentWeek, entries],
   );
   const studentName = intern?.studentName || intern?.studentId || "";
   const internContext = [intern?.offerTitle, intern?.etab]

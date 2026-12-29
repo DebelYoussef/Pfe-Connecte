@@ -1525,7 +1525,7 @@ export async function listMyReports({ limit = 100, cursor = null } = {}) {
 }
 
 async function loadCompanyInternJournalOverview() {
-  currentCompanyId();
+  const companyId = currentCompanyId();
   const conventions = [];
   let cursor = null;
   do {
@@ -1558,13 +1558,29 @@ async function loadCompanyInternJournalOverview() {
       while (nextIndex < uniqueConventions.length) {
         const index = nextIndex++;
         const convention = uniqueConventions[index];
+        const detail = await getRealConvention(convention.conventionId);
+        if (
+          !detail ||
+          detail.state !== "APPROVED" ||
+          detail.companyId !== companyId
+        )
+          throw fail(
+            409,
+            "CONFLICT",
+            "La convention du stagiaire n’est plus approuvée.",
+          );
         const journalPage = await listRealStudentJournals(
           convention.studentId,
           { limit: 100 },
         );
         const journals = journalPage.items;
+        const periodValues = {
+          internshipStartDate: detail.values?.internshipStartDate,
+          internshipEndDate: detail.values?.internshipEndDate,
+        };
         interns[index] = {
           ...convention,
+          periodValues,
           journals,
           journalHasMore: Boolean(journalPage.nextCursor),
           toValidateCount: journals.filter(
@@ -1638,6 +1654,10 @@ export async function listMyInterns({ limit = 100, cursor = null } = {}) {
       studentName: studentName(store, intern.studentId),
       offerTitle: offerFor(store, convention.offerId)?.title || "Offre indisponible",
       etab: student?.etab || convention.etab,
+      periodValues: {
+        internshipStartDate: convention.values?.internshipStartDate,
+        internshipEndDate: convention.values?.internshipEndDate,
+      },
       journals,
       student: copy(student),
       convention: copy(convention),

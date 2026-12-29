@@ -6,6 +6,8 @@ import ErrorBanner from "../ErrorBanner";
 import EmptyState from "../ui/EmptyState";
 import PageHeader from "../ui/PageHeader";
 import Skeleton from "../ui/Skeleton";
+import { getConventionDateRange } from "../../lib/conventionPeriod";
+import { weeksBetween } from "../../pages/student/parts/weeks";
 import {
   COMPANY_DATA_CHANGED_EVENT,
   listAllMyInterns,
@@ -152,8 +154,15 @@ export default function CompanyJournals() {
               <div className="company-intern-list">
                 {visible.map((intern) => {
                   const totalEntries = intern.journals.length;
+                  const period = getConventionDateRange(intern.periodValues);
+                  const totalWeeks = period
+                    ? new Set([
+                        ...weeksBetween(period.startDate, period.endDate),
+                        ...intern.journals.map((entry) => entry.week),
+                      ]).size
+                    : totalEntries;
                   const progress = totalEntries
-                    ? Math.round((intern.validatedCount / totalEntries) * 100)
+                    ? Math.round((intern.validatedCount / totalWeeks) * 100)
                     : 0;
                   const studentName = intern.studentName || intern.studentId;
                   return (
@@ -197,7 +206,9 @@ export default function CompanyJournals() {
                                 <span style={{ width: `${progress}%` }} />
                               </div>
                               <span>
-                                {intern.validatedCount} / {totalEntries} entrées chargées validées
+                                {period
+                                  ? `${intern.validatedCount} / ${totalWeeks} semaines validées`
+                                  : `${intern.validatedCount} / ${totalEntries} entrées chargées validées`}
                               </span>
                             </>
                           ) : (
