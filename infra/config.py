@@ -25,6 +25,16 @@ REPORT_TRIGGER_ID = f"{PREFIX}-report-uploads"
 REPORT_PERMISSION_ID = "s3-report-uploads"
 NOTIFICATION_ALARMS = tuple(f"{DOMAIN_NOTIFICATION_ALARM_PREFIX}-{suffix}" for suffix in (
     "queue-visible", "dlq-visible", "worker-failures", "outbox-dispatch-failures"))
+# ------------------------------------------------------------------------------ Monitoring
+# CloudWatch (deploy.py --only monitoring). The queue and DLQ alarms are NOTIFICATION_ALARMS above:
+# they are shown on the dashboard, never duplicated.
+DASHBOARD_NAME = PREFIX
+MONITORING_ALARM_PREFIX = f"{PREFIX}-monitoring"
+API_5XX_ALARM = f"{MONITORING_ALARM_PREFIX}-api-5xx"
+LAMBDA_ERRORS_ALARM = f"{MONITORING_ALARM_PREFIX}-lambda-errors"
+DYNAMODB_THROTTLES_ALARM = f"{MONITORING_ALARM_PREFIX}-dynamodb-throttles"
+MONITORING_ALARMS = (API_5XX_ALARM, LAMBDA_ERRORS_ALARM, DYNAMODB_THROTTLES_ALARM)
+MONITORING_PERIOD = 300
 # Tables with DynamoDB TTL on the attribute `ttl` (Reference: PENDING_SIGNUP records only).
 TTL_TABLES = ("Notifications", "Reference")
 

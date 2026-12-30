@@ -1,5 +1,6 @@
 """Delete everything deploy.py created. Order: API (its JWT authorizer goes with it), Schedules,
-event source Mappings, Lambdas, Layers, Alarms, Log groups, Queues, Cognito (hosted UI domain, then
+event source Mappings, Lambdas, Layers, Monitoring (dashboard
+and its alarms), Alarms, Log groups, Queues, Cognito (hosted UI domain, then
 the user pool with its client, identity providers and users), tables, buckets (their CORS, lifecycle
 and S3 notification go with them).
 
@@ -102,6 +103,24 @@ def delete_alarms():
     except ClientError as err:
         if not _gone_or_denied(err, "alarms"):
             raise
+
+
+def delete_monitoring():
+    """The dashboard and the alarms of `deploy.py --only monitoring`, one call each so that a missing
+    one does not keep the others."""
+    cloudwatch = aws("cloudwatch")
+    steps = [(f"dashboard {C.DASHBOARD_NAME}", lambda: cloudwatch.delete_dashboards(
+        DashboardNames=[C.DASHBOARD_NAME]))]
+    steps += [(f"alarm {name}", lambda name=name: cloudwatch.delete_alarms(AlarmNames=[name]))
+              for name in C.MONITORING_ALARMS]
+    for what, step in steps:
+        try:
+            step()
+            print(f"  - {what}")
+        except ClientError as err:
+            if err.response["Error"]["Code"] != "DashboardNotFoundError" \
+                    and not _gone_or_denied(err, what):
+                raise
 
 
 def delete_log_groups():
@@ -237,7 +256,7 @@ if __name__ == "__main__":
     for label, step in (("API", delete_api), ("Schedules", delete_schedules),
                         ("Mappings", delete_event_source_mappings),
                         ("Lambdas", delete_lambdas), ("Layers", delete_layers),
-                        ("Alarms", delete_alarms), ("Log groups", delete_log_groups),
+                        ("Monitoring", delete_monitoring), ("Alarms", delete_alarms), ("Log groups", delete_log_groups),
                         ("Queues", delete_queues),
                         ("Cognito", delete_cognito), ("Tables", delete_tables), ("Buckets", delete_buckets)):
         print(label)
