@@ -168,8 +168,7 @@ const current = () => scenarios[SCENARIO] || scenarios.applying;
 let mockApplications = [...current().applications];
 const mockConvention = current().convention;
 let mockSupervision = current().supervision;
-// NOT IN API YET: profile extras the API does not store yet (kept in memory for the mock).
-// bio, contactEmail, avatarUrl, links.
+// Mock profile data; the real profile API persists bio and links.
 let mockProfileExtras = {
   bio: "",
   contactEmail: "",
@@ -623,9 +622,11 @@ const PROFILE_API_FIELDS = [
   "specialty",
   "skills",
   "gouvernorat",
+  "bio",
+  "links",
 ];
-// NOT IN API YET: bio, contactEmail, avatarUrl, links.
-const PROFILE_EXTRA_FIELDS = ["bio", "contactEmail", "avatarUrl", "links"];
+// NOT IN API YET: contactEmail, avatarUrl.
+const PROFILE_EXTRA_FIELDS = ["contactEmail", "avatarUrl"];
 const pickFields = (source, keys) =>
   Object.fromEntries(
     keys.filter((key) => source[key] !== undefined).map((key) => [key, source[key]]),
@@ -651,7 +652,11 @@ async function mockUpdateMe(partial) {
   const token = getToken();
   const session = getUser();
   if (token && session) saveSession({ token, user: { ...session, ...apiFields } });
-  mockProfileExtras = { ...mockProfileExtras, ...extraFields };
+  mockProfileExtras = {
+    ...mockProfileExtras,
+    ...extraFields,
+    ...pickFields(apiFields, ["bio", "links"]),
+  };
   return mockGetMe();
 }
 const cvApiUnavailable = () => ({
@@ -776,13 +781,11 @@ const sessionExpired = () => ({
 });
 
 // ---- Profile extras ---------------------------------------------------------
-// NOT IN API YET: bio, contactEmail, avatarUrl, links.
+// NOT IN API YET: contactEmail, avatarUrl.
 // Stored in localStorage under profile-extras-{userId} and merged back by getMe().
 const EXTRA_DEFAULTS = {
-  bio: "",
   contactEmail: "",
   avatarUrl: null,
-  links: { linkedin: "", github: "", portfolio: "" },
 };
 const EXTRA_KEYS = Object.keys(EXTRA_DEFAULTS);
 const extrasKey = (userId) => `profile-extras-${userId}`;
@@ -799,13 +802,11 @@ function readStoredExtras(userId) {
 }
 
 function readExtras(userId) {
-  const merged = {
+  return {
     ...EXTRA_DEFAULTS,
     ...readStoredExtras(userId),
     ...volatileExtras[userId],
   };
-  merged.links = { ...EXTRA_DEFAULTS.links, ...(merged.links || {}) };
-  return merged;
 }
 
 function patchExtras(userId, patch) {
@@ -842,6 +843,8 @@ function syncSession(real, extras) {
   if (!token) return;
   const session = getUser();
   const next = { ...(session || {}), ...real, avatarUrl: extras.avatarUrl };
+  delete next.bio;
+  delete next.links;
   delete next.cv;
   if (JSON.stringify(next) !== JSON.stringify(session)) saveSession({ token, user: next });
 }
@@ -851,6 +854,8 @@ function buildMe(real) {
   syncSession(real, extras);
   return {
     ...real,
+    bio: real.bio ?? "",
+    links: real.links ?? {},
     skills: real.skills ?? [],
     activeCount: real.activeCount ?? 0,
     ...extras,
@@ -883,7 +888,7 @@ async function realUpdateMe(partial = {}) {
   const apiFields = pickFields(partial, PROFILE_API_FIELDS);
   const extraFields = pickFields(partial, PROFILE_EXTRA_FIELDS);
   assertProfileNames(apiFields);
-  // An empty PUT is a 400 ("No fields to update"): extras-only updates read the profile instead.
+  // An empty PUT is a 400 ("No fields to update"): local-only updates read the profile instead.
   const real = Object.keys(apiFields).length
     ? await api("/v1/me", { method: "PUT", body: apiFields })
     : await api("/v1/me");
