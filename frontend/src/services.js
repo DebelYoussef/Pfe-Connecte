@@ -802,13 +802,11 @@ function readStoredExtras(userId) {
 }
 
 function readExtras(userId) {
-  const merged = {
+  return {
     ...EXTRA_DEFAULTS,
     ...readStoredExtras(userId),
     ...volatileExtras[userId],
   };
-  merged.links = { ...EXTRA_DEFAULTS.links, ...(merged.links || {}) };
-  return merged;
 }
 
 function patchExtras(userId, patch) {
