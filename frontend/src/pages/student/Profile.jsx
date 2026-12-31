@@ -189,6 +189,7 @@ export default function Profile() {
   const [forms, setForms] = useState(null);
   const [saving, setSaving] = useState({});
   const [errors, setErrors] = useState({});
+  const [serverFieldErrors, setServerFieldErrors] = useState({});
   const [recommendationRefreshError, setRecommendationRefreshError] = useState(null);
   const [toast, setToast] = useState("");
   const closeToast = useCallback(() => setToast(""), []);
@@ -235,12 +236,31 @@ export default function Profile() {
   const anyDirty = Object.values(dirty).some(Boolean) || Boolean(cvFile);
   useUnsavedWarning(anyDirty);
 
-  const setField = (section, key, value) =>
+  const setField = (section, key, value) => {
     setForms((current) => ({ ...current, [section]: { ...current[section], [key]: value } }));
+    const field = section === "links" ? `links.${key}` : section;
+    setServerFieldErrors((current) => {
+      const next = { ...current };
+      delete next[field];
+      if (section === "links") delete next.links;
+      return next;
+    });
+  };
 
   async function saveSection(section, payload) {
     setSaving((value) => ({ ...value, [section]: true }));
     setErrors((value) => ({ ...value, [section]: null }));
+    setServerFieldErrors((current) =>
+      Object.fromEntries(
+        Object.entries(current).filter(([field]) =>
+          section === "bio"
+            ? field !== "bio"
+            : section === "links"
+              ? field !== "links" && !field.startsWith("links.")
+              : true,
+        ),
+      ),
+    );
     try {
       const updated = await updateMe(payload);
       setMe(updated);
@@ -252,7 +272,31 @@ export default function Profile() {
         void refreshStudentRecommendations();
       }
     } catch (error) {
-      setErrors((value) => ({ ...value, [section]: getErrorBanner(error) }));
+      const fields = Array.isArray(error?.details?.fields) ? error.details.fields : [];
+      const matchedFields =
+        error?.status === 400
+          ? fields.filter((field) =>
+              section === "bio"
+                ? field === "bio"
+                : section === "links"
+                  ? field === "links" || field.startsWith("links.")
+                  : false,
+            )
+          : [];
+      if (matchedFields.length) {
+        setServerFieldErrors((current) => ({
+          ...current,
+          ...Object.fromEntries(
+            matchedFields.map((field) => [
+              field,
+              field === "bio" ? "Vérifiez la présentation." : "Vérifiez cette adresse.",
+            ]),
+          ),
+        }));
+        setErrors((value) => ({ ...value, [section]: null }));
+      } else {
+        setErrors((value) => ({ ...value, [section]: getErrorBanner(error) }));
+      }
     } finally {
       setSaving((value) => ({ ...value, [section]: false }));
     }
@@ -561,10 +605,17 @@ export default function Profile() {
                 id="profile-bio"
                 value={bio.bio}
                 maxLength={BIO_MAX}
+                aria-invalid={serverFieldErrors.bio ? "true" : undefined}
+                aria-describedby={serverFieldErrors.bio ? "profile-bio-error" : undefined}
                 onChange={(event) => setField("bio", "bio", event.target.value)}
                 placeholder="Ex. Étudiant en génie logiciel, passionné par le développement web et l’accessibilité."
                 className={`block min-h-[130px] w-full resize-y rounded-[4px] border border-[var(--border)] bg-[var(--surface)] p-3 text-[14px] leading-[1.6] text-[var(--text)] placeholder:text-[var(--muted)] hover:border-[color-mix(in_srgb,var(--primary)_45%,var(--border))] ${focusRing}`}
               />
+              {serverFieldErrors.bio && (
+                <p id="profile-bio-error" className={fieldError} role="alert">
+                  {serverFieldErrors.bio}
+                </p>
+              )}
               <p className="m-0 mt-1.5 text-right text-[12px] text-[var(--muted)]">
                 {bio.bio.length} / {BIO_MAX}
               </p>
@@ -604,10 +655,15 @@ export default function Profile() {
               })
             }
           >
+            {serverFieldErrors.links && (
+              <p className={fieldError} role="alert">
+                {serverFieldErrors.links}
+              </p>
+            )}
             {LINKS.map((link) => {
               const Icon = link.icon;
               const value = links[link.key];
-              const error = linkErrors[link.key];
+              const error = linkErrors[link.key] || serverFieldErrors[`links.${link.key}`];
               const valid = value.trim() && !error;
               return (
                 <Field key={link.key} label={link.label} htmlFor={`profile-link-${link.key}`} error={error}>
