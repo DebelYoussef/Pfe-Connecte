@@ -2,6 +2,8 @@
 
   python infra/seed.py             # create the Cognito users, then write to DynamoDB
   python infra/seed.py --dry-run   # fake subs, no AWS call at all: only prints the counts
+  python infra/seed.py --demo      # no bulk users or offers: only the administrator, two named
+                                   # responsables and the reference data (then scripts/demo_seed.py)
 
 200 students, 40 companies, 30 teachers, 2 responsables, 1 admin, 120 offers,
 100 generated archived subjects plus 3 fixed subjects for the similar-subject demo, and the top 5
@@ -192,10 +194,22 @@ def uid(kind, i):
     return str(uuid.uuid5(NS, f"{kind}-{i}"))
 
 
-def people():
+# --demo: realistic names for what stays visible in the platform (keys and ids do not change)
+DEMO_PEOPLE = {"admin1": ("Sonia", "Mansouri"), "resp1": ("Hichem", "Ben Amor"),
+               "resp2": ("Leïla", "Chaabane")}
+DEMO_EMAILS = {"admin1": "admin1@pfe.test", "resp1": "hichem.benamor@pfe.test",
+               "resp2": "leila.chaabane@pfe.test"}
+DEMO_ETABS = {"ETAB1": "Institut Supérieur du Numérique de Tunis",
+              "ETAB2": "Institut des Technologies Avancées du Sahel",
+              "ETAB3": "École d'Ingénieurs du Cap Bon"}
+
+
+def people(demo=False):
     """(seed key, e-mail) of every demo user, in creation order. The key is `<kind><n>`: admin1,
     resp1, ens3, ent1, etu36..."""
     kinds = (("admin", 1), ("resp", len(ETABS)), ("ens", 30), ("ent", 40), ("etu", 200))
+    if demo:
+        return list(DEMO_EMAILS.items())
     return [(f"{kind}{i}", f"{kind}{i}@pfe.test") for kind, count in kinds
             for i in range(1, count + 1)]
 
@@ -210,9 +224,27 @@ def specialty_code(name):
     return normalize(name).replace(" ", "-")
 
 
-def build(subs=None):
+def demo_only(items, subs):
+    """Reduce the full data set to --demo: admin and responsables, reference data, archived
+    subjects. No bulk user, offer or recommendation."""
+    changes = {subs[key]: {"firstName": first, "lastName": last, "email": DEMO_EMAILS[key]}
+               for key, (first, last) in DEMO_PEOPLE.items()}
+    items["Users"] = [{**u, **changes[u["userId"]]} for u in items["Users"]
+                      if u["userId"] in changes]
+    items["Offers"], items["Recommendations"] = [], []
+    items["Reference"] = [
+        {**r, "name": DEMO_ETABS[r["id"]]} if r["type"] == "ETAB" else r
+        for r in items["Reference"] if r["type"] != "EMAIL"]
+    items["Reference"] += [{"type": "EMAIL", "id": change["email"], "userId": user_id}
+                           for user_id, change in changes.items()]
+    return items
+
+
+def build(subs=None, demo=False):
     """(items by table, accounts by role). `subs` maps a seed key (etu36, ent1, resp1...) to the
     Cognito sub of that person; without it the fake subs are used."""
+    if demo:  # the full set is built first: the users left out only need placeholder ids
+        subs = {**fake_subs(), **(subs or {})}
     subs = fake_subs() if subs is None else subs
     rng = random.Random(42)
     etab_ids = list(ETABS)
@@ -316,7 +348,7 @@ def build(subs=None):
         for dept, dept_name in depts.items():
             items["Reference"].append(
                 {"type": "DEPARTMENT", "id": f"{etab}#{dept}", "name": dept_name})
-    return items, accounts
+    return (demo_only(items, subs) if demo else items), accounts
 
 
 # ------------------------------------------------------------------ Cognito users
@@ -378,8 +410,13 @@ def create_cognito_users(adapter, accounts=None, sleep=time.sleep, workers=COGNI
     return {key: subs[key] for key, _ in accounts}
 
 
-def print_accounts(accounts):
+def print_accounts(accounts, demo=False):
     print(f"\nDemo accounts (password: {PASSWORD})")
+    if demo:
+        for key, email in people(demo=True):
+            print(f"  {key:6} {email}")
+        print("\nNext: python scripts/demo_seed.py")
+        return
     for role, email in accounts.items():
         print(f"  {role:5} {email}")
     print("  also: etu36@pfe.test, ent1@pfe.test, resp1@pfe.test, admin1@pfe.test")
@@ -391,14 +428,17 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--dry-run", action="store_true",
                         help="fake subs, no AWS call: only print the counts")
+    parser.add_argument("--demo", action="store_true",
+                        help="no bulk users or offers (for scripts/demo_seed.py)")
     args = parser.parse_args()
     if args.dry_run:
         subs = fake_subs()
     else:
         load_cognito_env()
         print("Creating the Cognito users (confirmed, no e-mail sent)")
-        subs = create_cognito_users(cognito.CognitoAdapter())
-    items, accounts = build(subs)
+        subs = create_cognito_users(cognito.CognitoAdapter(),
+                                    accounts=people(args.demo) if args.demo else None)
+    items, accounts = build(subs, demo=args.demo)
     for table_name, rows in items.items():
         if rows:
             print(f"{table_name:16} {len(rows)}")
@@ -417,4 +457,4 @@ if __name__ == "__main__":
     print("\nREMINDER: the Users table gained 2 GSIs (byRole, allByCreatedAt) and gsiAll, Reports gained "
           "byCompany and byTeacher, and the four Conventions indexes now project INCLUDE: "
           "existing tables need teardown, deploy, seed.")
-    print_accounts(accounts)
+    print_accounts(accounts, demo=args.demo)
