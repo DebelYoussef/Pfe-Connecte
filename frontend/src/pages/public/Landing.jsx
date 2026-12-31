@@ -3,6 +3,7 @@ import {
   BookOpenCheck,
   BriefcaseBusiness,
   Building2,
+  CheckCircle2,
   FileCheck2,
   FileSignature,
   GraduationCap,
@@ -12,15 +13,36 @@ import {
 } from "lucide-react";
 import { useEffect } from "react";
 import { Link } from "react-router-dom";
+import ThemeToggle from "../../components/ThemeToggle";
 import "./landing.css";
 
 const journey = [
-  { label: "Offre", icon: Search },
-  { label: "Candidature", icon: BriefcaseBusiness },
-  { label: "Convention", icon: FileSignature },
-  { label: "Encadrement", icon: UserRoundCheck },
-  { label: "Journal", icon: BookOpenCheck },
-  { label: "Rapport", icon: FileCheck2 },
+  { label: "Offre", description: "Repérez un sujet de stage.", icon: Search },
+  {
+    label: "Candidature",
+    description: "Postulez et suivez la réponse.",
+    icon: BriefcaseBusiness,
+  },
+  {
+    label: "Convention",
+    description: "Complétez et signez le document.",
+    icon: FileSignature,
+  },
+  {
+    label: "Encadrement",
+    description: "Associez un enseignant au stage.",
+    icon: UserRoundCheck,
+  },
+  {
+    label: "Journal",
+    description: "Consignez le travail chaque semaine.",
+    icon: BookOpenCheck,
+  },
+  {
+    label: "Rapport",
+    description: "Déposez le rapport pour validation.",
+    icon: FileCheck2,
+  },
 ];
 
 const roles = [
@@ -82,9 +104,8 @@ function ConventionExample() {
       <article className="landing-document">
         <div className="landing-document-topline">
           <span className="landing-document-monogram">PFE</span>
-          <span>PFE CONNECT · CONVENTION DE STAGE</span>
+          <span>PFE Connect · Convention de stage</span>
         </div>
-        <p className="landing-document-kicker">Projet de fin d’études</p>
         <h3 className="landing-document-title">Convention de stage</h3>
         <p className="landing-document-copy">
           Un document partagé entre l’étudiant, l’entreprise et l’établissement.
@@ -164,6 +185,9 @@ export default function Landing() {
             <Link className="landing-button landing-button-primary" to="/signup">
               Créer un compte
             </Link>
+            <span className="landing-theme-toggle">
+              <ThemeToggle />
+            </span>
           </div>
         </div>
       </header>
@@ -171,7 +195,6 @@ export default function Landing() {
       <div className="landing-shell">
         <section className="landing-hero" aria-labelledby="landing-title">
           <div className="landing-hero-copy">
-            <p className="landing-eyebrow">Le parcours du projet de fin d’études</p>
             <h1 id="landing-title">
               Votre PFE, de l’offre à la{" "}
               <span>convention vérifiée</span>
@@ -199,16 +222,18 @@ export default function Landing() {
           aria-labelledby="landing-journey-title"
         >
           <div className="landing-section-intro">
-            <p className="landing-eyebrow">Un fil conducteur</p>
             <h2 id="landing-journey-title">Du premier contact au rapport final</h2>
           </div>
           <ol className="landing-journey-list">
-            {journey.map(({ label, icon: Icon }) => (
+            {journey.map(({ label, description, icon: Icon }) => (
               <li className="landing-journey-step" key={label}>
                 <span className="landing-journey-icon">
                   <Icon size={18} aria-hidden="true" />
                 </span>
-                <span>{label}</span>
+                <span className="landing-journey-copy">
+                  <strong>{label}</strong>
+                  <span>{description}</span>
+                </span>
               </li>
             ))}
           </ol>
@@ -220,7 +245,6 @@ export default function Landing() {
           aria-labelledby="landing-roles-title"
         >
           <div className="landing-section-intro">
-            <p className="landing-eyebrow">Un espace pour chaque partie</p>
             <h2 id="landing-roles-title">Les rôles dans le parcours</h2>
             <p>
               Chaque intervenant retrouve les actions liées à sa place dans le
@@ -249,7 +273,6 @@ export default function Landing() {
             <ShieldCheck size={30} aria-hidden="true" />
           </div>
           <div className="landing-verification-copy">
-            <p className="landing-eyebrow">Une vérification publique</p>
             <h2 id="landing-verification-title">
               Une convention approuvée, vérifiable par QR
             </h2>
@@ -260,19 +283,33 @@ export default function Landing() {
               personnelles des signataires.
             </p>
           </div>
-          <div className="landing-verification-details">
-            <span>
-              <ShieldCheck size={16} aria-hidden="true" />
-              Statut de validation
-            </span>
-            <span>
-              <FileSignature size={16} aria-hidden="true" />
-              Référence et date d’approbation
-            </span>
-            <span>
-              <Building2 size={16} aria-hidden="true" />
-              Établissement concerné
-            </span>
+          <article className="landing-verified-example">
+            <span className="landing-verified-example-label">Exemple</span>
+            <div className="landing-verified-example-heading">
+              <CheckCircle2 size={23} aria-hidden="true" />
+              <h3>Convention vérifiée</h3>
+            </div>
+            <p>Le document correspond à une convention approuvée.</p>
+            <div className="landing-verified-example-status">
+              <span>Statut</span>
+              <strong>Approuvée</strong>
+            </div>
+          </article>
+        </section>
+
+        <section className="landing-cta-band" aria-label="Créer un compte">
+          <p>
+            Prêt à suivre les étapes de votre projet de fin d’études au même
+            endroit&nbsp;?
+          </p>
+          <div className="landing-cta-actions">
+            <Link className="landing-button landing-button-primary" to="/signup">
+              Créer un compte
+              <ArrowRight size={17} aria-hidden="true" />
+            </Link>
+            <Link className="landing-button landing-button-outline" to="/login">
+              Se connecter
+            </Link>
           </div>
         </section>
       </div>
