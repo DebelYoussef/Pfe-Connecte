@@ -50,6 +50,7 @@ import AdminInstitutions from "./pages/admin/AdminInstitutions";
 import AdminInstitutionDetail from "./pages/admin/AdminInstitutionDetail";
 import AdminHome from "./pages/admin/AdminHome";
 import VerifyConvention from "./pages/public/VerifyConvention";
+import Landing from "./pages/public/Landing";
 import AuthCallback from "./pages/AuthCallback";
 
 function PublicOnly({ children }) {
@@ -206,7 +207,14 @@ export default function App() {
           element={<AdminInstitutionDetail />}
         />
       </Route>
-      <Route path="/" element={<Navigate to="/company" replace />} />
+      <Route
+        path="/"
+        element={
+          <PublicOnly>
+            <Landing />
+          </PublicOnly>
+        }
+      />
       <Route path="*" element={<Navigate to="/login" replace />} />
     </Routes>
   );
