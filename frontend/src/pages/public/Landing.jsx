@@ -11,7 +11,7 @@ import {
   ShieldCheck,
   UserRoundCheck,
 } from "lucide-react";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import ThemeToggle from "../../components/ThemeToggle";
 import "./landing.css";
@@ -161,13 +161,27 @@ function ConventionExample() {
 }
 
 export default function Landing() {
+  const [headerScrolled, setHeaderScrolled] = useState(false);
+
   useEffect(() => {
     document.title = "PFE Connect · Votre parcours de PFE";
   }, []);
 
+  useEffect(() => {
+    const updateHeader = () => {
+      const next = window.scrollY > 0;
+      setHeaderScrolled((current) => (current === next ? current : next));
+    };
+    updateHeader();
+    window.addEventListener("scroll", updateHeader, { passive: true });
+    return () => window.removeEventListener("scroll", updateHeader);
+  }, []);
+
   return (
     <main className="landing">
-      <header className="landing-header">
+      <header
+        className={`landing-header${headerScrolled ? " landing-header-scrolled" : ""}`}
+      >
         <div className="landing-shell landing-header-inner">
           <a className="landing-brand" href="/" aria-label="PFE Connect, accueil">
             <span className="landing-brand-monogram">PFE</span>
